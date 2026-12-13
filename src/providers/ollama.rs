@@ -115,7 +115,7 @@ fn user_message(ctx: &PromptContext) -> Value {
     }
     if !ctx.negative_prompt_supported {
         text.push_str(
-            " Put everything to avoid into the positive prompt as there is no negative prompt.",
+            " There is no negative prompt, so describe only what should appear in the image.",
         );
     }
     json!({ "role": "user", "content": text, "images": images })

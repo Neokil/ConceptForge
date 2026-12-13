@@ -3,4 +3,4 @@ import type { EffectiveConfig } from "./EffectiveConfig";
 import type { Image } from "./Image";
 import type { IterationStatus } from "./IterationStatus";
 
-export type IterationDetails = { id: bigint, number: bigint, title: string, description: string, positive_prompt: string | null, negative_prompt: string | null, changes_made: Array<string>, review_feedback: string | null, configuration: EffectiveConfig, status: IterationStatus, error: string | null, created_at: string, completed_at: string | null, images: Array<Image>, };
+export type IterationDetails = { id: number, number: number, title: string, description: string, positive_prompt: string | null, negative_prompt: string | null, changes_made: Array<string>, review_feedback: string | null, configuration: EffectiveConfig, status: IterationStatus, error: string | null, created_at: string, completed_at: string | null, images: Array<Image>, };

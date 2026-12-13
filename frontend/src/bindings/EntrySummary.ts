@@ -5,8 +5,8 @@ export type EntrySummary = { entry: Entry,
 /**
  * Number of the latest iteration.
  */
-iteration: bigint | null, 
+iteration: number | null, 
 /**
  * Image to show in lists: first selected, otherwise first generated image of the latest iteration.
  */
-thumbnail: bigint | null, };
+thumbnail: number | null, };

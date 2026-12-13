@@ -4,4 +4,8 @@ import type { Job } from "./Job";
 /**
  * Pushed to the frontend via Server-Sent Events whenever an entry or its job changes.
  */
-export type Event = { concept_id: bigint, entry_id: bigint, job: Job | null, };
+export type Event = { concept_id: number, entry_id: number, job: Job | null, 
+/**
+ * Only the job progress changed; nothing needs to be reloaded.
+ */
+progress_only: boolean, };

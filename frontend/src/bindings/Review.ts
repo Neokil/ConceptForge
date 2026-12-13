@@ -4,4 +4,4 @@ export type Review = {
 /**
  * Variant numbers of the selected images.
  */
-selected: Array<bigint>, feedback: string | null, };
+selected: Array<number>, feedback?: string, };

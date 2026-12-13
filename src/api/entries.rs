@@ -99,13 +99,16 @@ pub async fn details(
 }
 
 #[derive(Deserialize, TS)]
-#[ts(export)]
+#[ts(export, optional_fields)]
 pub struct EntryUpdate {
     pub title: Option<String>,
     pub description: Option<String>,
     pub folder_name: Option<String>,
     /// Replaces all overrides of the entry.
-    #[ts(type = "Partial<GenerationConfig> | null")]
+    #[ts(
+        type = "Partial<import('./GenerationConfig').GenerationConfig>",
+        optional
+    )]
     pub overrides: Option<Value>,
 }
 
@@ -254,7 +257,7 @@ pub async fn open_folder(
 }
 
 #[derive(Deserialize, TS)]
-#[ts(export)]
+#[ts(export, optional_fields)]
 pub struct Review {
     /// Variant numbers of the selected images.
     pub selected: Vec<i64>,

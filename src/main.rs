@@ -49,6 +49,8 @@ pub struct Event {
     pub concept_id: i64,
     pub entry_id: i64,
     pub job: Option<Job>,
+    /// Only the job progress changed; nothing needs to be reloaded.
+    pub progress_only: bool,
 }
 
 impl AppState {
@@ -65,6 +67,7 @@ impl AppState {
             concept_id: entry.concept_id,
             entry_id,
             job,
+            progress_only: false,
         });
     }
 
@@ -85,6 +88,7 @@ impl AppState {
             concept_id,
             entry_id,
             job: Some(job),
+            progress_only: true,
         });
     }
 }

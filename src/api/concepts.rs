@@ -316,7 +316,7 @@ async fn any_generating(state: &AppStateRef, concept_id: i64) -> ApiResult<bool>
 }
 
 #[derive(Deserialize, TS)]
-#[ts(export)]
+#[ts(export, optional_fields)]
 pub struct ConceptUpdate {
     pub name: Option<String>,
     pub folder_name: Option<String>,

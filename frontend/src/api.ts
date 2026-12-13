@@ -1,0 +1,79 @@
+// Thin wrappers around the backend API (docs/product.md §8.4).
+import type { ConceptDetails } from "./bindings/ConceptDetails";
+import type { ConceptSummary } from "./bindings/ConceptSummary";
+import type { ConceptUpdate } from "./bindings/ConceptUpdate";
+import type { EntryDetails } from "./bindings/EntryDetails";
+import type { EntryUpdate } from "./bindings/EntryUpdate";
+import type { Event } from "./bindings/Event";
+import type { GenerateResult } from "./bindings/GenerateResult";
+import type { ImportResult } from "./bindings/ImportResult";
+import type { Review } from "./bindings/Review";
+import type { Settings } from "./bindings/Settings";
+import type { TestRequest } from "./bindings/TestRequest";
+import type { TestResult } from "./bindings/TestResult";
+import type { WorkflowDetails } from "./bindings/WorkflowDetails";
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method };
+  if (body instanceof FormData) {
+    init.body = body;
+  } else if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    init.headers = { "content-type": "application/json" };
+  }
+  const response = await fetch(`/api${path}`, init);
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    throw new Error(data?.error ?? `${response.status} ${response.statusText}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  settings: () => request<Settings>("GET", "/settings"),
+  saveSettings: (settings: Settings) => request<Settings>("PUT", "/settings", settings),
+  testConnections: (connections: TestRequest) => request<TestResult>("POST", "/settings/test", connections),
+  ollamaModels: () => request<string[]>("GET", "/providers/ollama/models"),
+  workflows: () => request<WorkflowDetails[]>("GET", "/workflows"),
+
+  concepts: () => request<ConceptSummary[]>("GET", "/concepts"),
+  importConcept: (file: File, name: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("name", name);
+    return request<ImportResult>("POST", "/concepts", form);
+  },
+  concept: (id: number) => request<ConceptDetails>("GET", `/concepts/${id}`),
+  updateConcept: (id: number, update: ConceptUpdate) => request<unknown>("PATCH", `/concepts/${id}`, update),
+  deleteConcept: (id: number) => request<null>("DELETE", `/concepts/${id}`),
+  generateConcept: (id: number) => request<GenerateResult>("POST", `/concepts/${id}/generate`),
+
+  entry: (id: number) => request<EntryDetails>("GET", `/entries/${id}`),
+  updateEntry: (id: number, update: EntryUpdate) => request<unknown>("PATCH", `/entries/${id}`, update),
+  deleteEntry: (id: number) => request<null>("DELETE", `/entries/${id}`),
+  generateEntry: (id: number) => request<null>("POST", `/entries/${id}/generate`),
+  acceptEntry: (id: number) => request<null>("POST", `/entries/${id}/accept`),
+  reopenEntry: (id: number) => request<null>("POST", `/entries/${id}/reopen`),
+  openFolder: (id: number) => request<null>("POST", `/entries/${id}/open-folder`),
+  saveReview: (iterationId: number, review: Review) => request<null>("PUT", `/iterations/${iterationId}/review`, review),
+};
+
+export const imageUrl = (id: number) => `/api/images/${id}`;
+
+// One shared EventSource for all components.
+type Listener = (event: Event) => void;
+const listeners = new Set<Listener>();
+let source: EventSource | null = null;
+
+export function subscribe(listener: Listener): () => void {
+  listeners.add(listener);
+  if (!source) {
+    source = new EventSource("/api/events");
+    source.onmessage = (message) => {
+      const event = JSON.parse(message.data) as Event;
+      listeners.forEach((l) => l(event));
+    };
+  }
+  return () => listeners.delete(listener);
+}
