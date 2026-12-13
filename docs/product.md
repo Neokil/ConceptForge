@@ -138,6 +138,8 @@ workflows/
 ```
 
 - Every key except `positive_prompt` is optional. A setting is only used and shown in the UI if the mapping contains it.
+- A key can point to one node input or to a list of node inputs that all receive the same value (e.g. width on both the latent and the scheduler node).
+- The workflow must produce one output image per run (`SaveImage`); the first output image is used.
 - **Negative prompt:** only requested from the LLM and set if `negative_prompt` is mapped.
 - Each key under `models` becomes its own model dropdown; options come from `/object_info` for that node type and input.
 
@@ -234,6 +236,8 @@ The user starts generation for a whole concept (all entries that are `pending`, 
 4. Download each image via `/view` as soon as it is finished, verify it and save it.
 5. Write metadata, set the entry to `review` (or `failed`).
 
+Starting generation for a `failed` entry retries its failed iteration: already generated images are kept and only missing ones are generated. If no image exists yet, the configuration snapshot is refreshed so that settings changed to fix the failure apply.
+
 ## 5.2 Review
 
 The review screen shows the entry number, title, description, iteration number, effective configuration (default vs. overridden), the image gallery, selection controls (any number, including zero), an optional feedback field, and the actions *Accept* and *Next iteration*.
@@ -300,20 +304,21 @@ Unique: `(concept_id, number)` and `(concept_id, folder_name)` on entries, `(ent
 
 | Purpose              | Crate                                                  |
 | -------------------- | ------------------------------------------------------ |
-| HTTP server          | `axum`, `tower-http`                                   |
+| HTTP server          | `axum`                                                 |
 | Async runtime        | `tokio`                                                |
 | Database             | `sqlx` (SQLite, migrations)                            |
 | HTTP client          | `reqwest`                                              |
 | ComfyUI WebSocket    | `tokio-tungstenite`                                    |
 | Serialization        | `serde`, `serde_json`                                  |
-| LLM output schema    | `schemars`                                             |
+| SSE streams          | `tokio-stream`                                         |
+| Seeds / IDs          | `rand`, `uuid`                                         |
 | CSV                  | `csv`                                                  |
 | CLI arguments        | `clap`                                                 |
 | Data directory       | `directories`                                          |
 | Open browser/folder  | `open`                                                 |
 | Embedded frontend    | `rust-embed`                                           |
 | Shared TS types      | `ts-rs`                                                |
-| Errors / logging     | `thiserror`, `anyhow`, `tracing`                       |
+| Errors / logging     | `anyhow`, `tracing`                                    |
 
 ## 8.2 Project Structure
 
@@ -321,17 +326,21 @@ Unique: `(concept_id, number)` and `(concept_id, folder_name)` on entries, `(ent
 Cargo.toml
 migrations/
 src/
-├── main.rs        # CLI, startup, router, worker, browser launch
-├── api/           # settings, concepts, entries, iterations, jobs, providers
+├── main.rs        # CLI, startup, app state, browser launch
+├── api/           # HTTP handlers: settings, concepts, entries, events
 ├── providers/
 │   ├── mod.rs     # LlmProvider, ImageProvider traits
 │   ├── ollama.rs
-│   └── comfyui.rs # client, model discovery, workflow mapping
-├── generation.rs  # configuration resolution, prompt building, iteration logic
+│   └── comfyui.rs # client and model discovery
+├── settings.rs    # settings, defaults and overrides
+├── workflow.rs    # workflow templates and mappings
+├── generation.rs  # configuration resolution, starting iterations, metadata
 ├── output.rs      # folder/file naming, sanitizing, atomic writes, rename, delete
 ├── worker.rs      # job queue + GPU scheduling
+├── frontend.rs    # serves the embedded frontend
 └── db.rs
 frontend/          # React + TS, built to frontend/dist and embedded
+                   # src/bindings/ is generated from the Rust types by `cargo test`
 workflows/         # bundled default workflow (flux-klein)
 ```
 
@@ -340,26 +349,29 @@ A single crate is enough; split into a workspace only if it becomes necessary.
 ## 8.3 Provider Traits
 
 ```rust
-pub trait LlmProvider: Send + Sync {
-    async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+pub trait LlmProvider {
+    async fn list_models(&self) -> Result<Vec<String>>;
     async fn generate_prompt(&self, model: &str, ctx: &PromptContext) -> Result<PromptOutput>;
 }
 
-pub trait ImageProvider: Send + Sync {
-    async fn model_options(&self, workflow: &Workflow) -> Result<ModelOptions>;
-    async fn generate(&self, workflow: &Workflow, params: &GenerationParams) -> Result<GeneratedImage>;
+pub trait ImageProvider {
+    async fn model_options(&self, workflow: &Workflow) -> Result<BTreeMap<String, Vec<String>>>;
+    async fn submit(&self, graph: &Value) -> Result<String>; // returns the ComfyUI prompt id
+    async fn wait(&self, prompt_id: &str, progress: &mut (dyn FnMut(f64) + Send)) -> Result<WaitResult>;
     async fn free_memory(&self) -> Result<()>;
 }
 ```
 
-Initial implementations: `OllamaProvider`, `ComfyUiProvider`. Use generics or concrete types; add `async-trait` only if dynamic dispatch becomes necessary.
+Submitting and waiting are separate so the prompt id can be stored in between; after a restart the worker waits for stored ids instead of submitting again.
+
+Implementations: `Ollama`, `ComfyUi`, used as concrete types.
 
 ## 8.4 API
 
 | Endpoint                                  | Purpose                                     |
 | ----------------------------------------- | ------------------------------------------- |
 | GET/PUT `/api/settings`                   | Read / update settings                      |
-| POST `/api/settings/test`                 | Test connections and refresh model lists    |
+| POST `/api/settings/test`                 | Test the given connections, list LLM models |
 | GET `/api/providers/ollama/models`        | LLM models                                  |
 | GET `/api/workflows`                      | Workflows with supported settings and model options |
 | POST `/api/concepts` (multipart CSV)      | Import CSV as new concept                   |
@@ -378,7 +390,7 @@ Initial implementations: `OllamaProvider`, `ComfyUiProvider`. Use generics or co
 | PUT `/api/iterations/{id}/review`         | Save selection and feedback                 |
 | POST `/api/jobs/{id}/retry`               | Retry failed job                            |
 | GET `/api/events`                         | SSE stream of job progress                  |
-| GET `/files/...`                          | Serve images from the output directory      |
+| GET `/api/images/{id}`                    | Serve an image from the output directory    |
 
 ---
 

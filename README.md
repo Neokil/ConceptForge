@@ -47,3 +47,16 @@ Only allow access from your own machine in the firewall; neither service has aut
 4. Generate, review, select images, give feedback, and iterate or accept.
 
 Images and metadata are written to the output directory as `<concept>/<number>_<title>/`.
+
+The database and workflow templates live in `~/.local/share/conceptforge/`. To use your own ComfyUI workflow, export it in API format and add it with a mapping file to `workflows/` there (see `docs/product.md` §3.3).
+
+## Building from Source
+
+Requires Rust and Node.js.
+
+```bash
+cd frontend && npm ci && npm run build && cd ..
+cargo build --release   # binary: target/release/conceptforge
+```
+
+For frontend development, run the binary and `npm run dev` in `frontend/` (proxies `/api` to port 8080). After changing API types in Rust, run `cargo test` to regenerate `frontend/src/bindings/`.
