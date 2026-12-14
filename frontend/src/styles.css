@@ -99,3 +99,8 @@ summary { cursor: pointer; color: var(--muted); }
 .job { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .job .progress { flex: 1; }
 button.small { padding: 0.2rem 0.6rem; font-size: 0.8rem; }
+.services { margin-left: auto; display: flex; gap: 1rem; }
+nav a.service { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; }
+.dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--muted); }
+.dot.up { background: var(--ok); }
+.dot.down { background: var(--danger); }

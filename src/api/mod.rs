@@ -23,6 +23,7 @@ pub fn router(state: AppStateRef) -> Router {
     Router::new()
         .route("/api/settings", get(settings::get).put(settings::put))
         .route("/api/settings/test", post(settings::test))
+        .route("/api/status", get(settings::status))
         .route("/api/providers/ollama/models", get(settings::ollama_models))
         .route("/api/workflows", get(settings::workflows))
         .route("/api/concepts", get(concepts::list).post(concepts::import))

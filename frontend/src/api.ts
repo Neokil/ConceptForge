@@ -8,6 +8,7 @@ import type { Event } from "./bindings/Event";
 import type { GenerateResult } from "./bindings/GenerateResult";
 import type { ImportResult } from "./bindings/ImportResult";
 import type { Review } from "./bindings/Review";
+import type { ServiceHealth } from "./bindings/ServiceHealth";
 import type { Settings } from "./bindings/Settings";
 import type { TestRequest } from "./bindings/TestRequest";
 import type { TestResult } from "./bindings/TestResult";
@@ -33,6 +34,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const api = {
   settings: () => request<Settings>("GET", "/settings"),
   saveSettings: (settings: Settings) => request<Settings>("PUT", "/settings", settings),
+  status: () => request<ServiceHealth>("GET", "/status"),
   testConnections: (connections: TestRequest) => request<TestResult>("POST", "/settings/test", connections),
   ollamaModels: () => request<string[]>("GET", "/providers/ollama/models"),
   workflows: () => request<WorkflowDetails[]>("GET", "/workflows"),

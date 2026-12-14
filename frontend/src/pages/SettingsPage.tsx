@@ -39,6 +39,7 @@ export function SettingsPage() {
     const result = await api.saveSettings(settings);
     setSettings(result);
     setSaved(true);
+    window.dispatchEvent(new Event("settings-saved"));
     await refreshProviders(result);
   });
 

@@ -1,3 +1,4 @@
+import { ServiceIndicator } from "./components/ServiceIndicator";
 import { useHashPath } from "./hooks";
 import { ConceptPage } from "./pages/ConceptPage";
 import { ConceptsPage } from "./pages/ConceptsPage";
@@ -27,6 +28,7 @@ export function App() {
         <a href="#/settings" className={path === "/settings" ? "active" : ""}>
           Settings
         </a>
+        <ServiceIndicator />
       </nav>
       <main>
         <Page path={path} />

@@ -1,6 +1,7 @@
 //! Settings, connection tests and model/workflow discovery.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
@@ -83,6 +84,47 @@ pub async fn test(Json(request): Json<TestRequest>) -> Json<TestResult> {
         },
     };
     Json(TestResult { ollama, comfyui })
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub struct Reachability {
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub struct ServiceHealth {
+    pub ollama: Reachability,
+    pub comfyui: Reachability,
+}
+
+/// Quick reachability check of both services with the saved settings, for the status indicator.
+pub async fn status(State(state): State<AppStateRef>) -> ApiResult<Json<ServiceHealth>> {
+    let settings = settings::load(&state.db).await?;
+    let ollama = Ollama::new(&settings.ollama);
+    let comfyui = ComfyUi::new(&settings.comfyui);
+    let (ollama, comfyui) =
+        tokio::join!(check(ollama.list_models()), check(comfyui.system_stats()));
+    Ok(Json(ServiceHealth { ollama, comfyui }))
+}
+
+async fn check<T>(request: impl Future<Output = anyhow::Result<T>>) -> Reachability {
+    match tokio::time::timeout(Duration::from_secs(3), request).await {
+        Ok(Ok(_)) => Reachability {
+            ok: true,
+            error: None,
+        },
+        Ok(Err(e)) => Reachability {
+            ok: false,
+            error: Some(format!("{e:#}")),
+        },
+        Err(_) => Reachability {
+            ok: false,
+            error: Some("no answer within 3 seconds".into()),
+        },
+    }
 }
 
 pub async fn ollama_models(State(state): State<AppStateRef>) -> ApiResult<Json<Vec<String>>> {

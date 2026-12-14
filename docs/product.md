@@ -95,6 +95,8 @@ One settings screen, persisted in SQLite:
 
 Generation settings are only shown if the selected workflow supports them (§3.3).
 
+The top bar of the app shows whether Ollama and ComfyUI are reachable (checked every 10 seconds and after saving the settings).
+
 Model lists are discovered dynamically:
 
 - **Ollama:** `GET /api/tags` (installed), `GET /api/ps` (loaded).
@@ -373,6 +375,7 @@ Implementations: `Ollama`, `ComfyUi`, used as concrete types.
 | ----------------------------------------- | ------------------------------------------- |
 | GET/PUT `/api/settings`                   | Read / update settings                      |
 | POST `/api/settings/test`                 | Test the given connections, list LLM models |
+| GET `/api/status`                         | Reachability of Ollama and ComfyUI          |
 | GET `/api/providers/ollama/models`        | LLM models                                  |
 | GET `/api/workflows`                      | Workflows with supported settings and model options |
 | POST `/api/concepts` (multipart CSV)      | Import CSV as new concept                   |
