@@ -1,15 +1,9 @@
 {
   "positive_prompt": { "node": "4", "input": "text" },
-  "seed": { "node": "7", "input": "noise_seed" },
-  "width": [
-    { "node": "5", "input": "width" },
-    { "node": "6", "input": "width" }
-  ],
-  "height": [
-    { "node": "5", "input": "height" },
-    { "node": "6", "input": "height" }
-  ],
-  "steps": { "node": "6", "input": "steps" },
+  "seed": { "node": "7", "input": "seed" },
+  "width": { "node": "6", "input": "width" },
+  "height": { "node": "6", "input": "height" },
+  "steps": { "node": "7", "input": "steps" },
   "models": {
     "diffusion_model": { "node": "1", "input": "unet_name" },
     "text_encoder": { "node": "2", "input": "clip_name" },

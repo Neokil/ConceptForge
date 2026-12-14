@@ -1,11 +1,11 @@
 {
   "1": {
     "class_type": "UNETLoader",
-    "inputs": { "unet_name": "flux-2-klein-4b.safetensors", "weight_dtype": "default" }
+    "inputs": { "unet_name": "flux3-image-klein-int8-convrot.safetensors", "weight_dtype": "default" }
   },
   "2": {
     "class_type": "CLIPLoader",
-    "inputs": { "clip_name": "qwen_3_4b.safetensors", "type": "flux2", "device": "default" }
+    "inputs": { "clip_name": "qwen3vl_4b_int8_convrot.safetensors", "type": "flux3", "device": "default" }
   },
   "3": {
     "class_type": "VAELoader",
@@ -16,41 +16,34 @@
     "inputs": { "text": "", "clip": ["2", 0] }
   },
   "5": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "", "clip": ["2", 0] }
+  },
+  "6": {
     "class_type": "EmptyFlux2LatentImage",
     "inputs": { "width": 1024, "height": 1024, "batch_size": 1 }
   },
-  "6": {
-    "class_type": "Flux2Scheduler",
-    "inputs": { "steps": 4, "width": 1024, "height": 1024 }
-  },
   "7": {
-    "class_type": "RandomNoise",
-    "inputs": { "noise_seed": 0 }
-  },
-  "8": {
-    "class_type": "KSamplerSelect",
-    "inputs": { "sampler_name": "euler" }
-  },
-  "9": {
-    "class_type": "BasicGuider",
-    "inputs": { "model": ["1", 0], "conditioning": ["4", 0] }
-  },
-  "10": {
-    "class_type": "SamplerCustomAdvanced",
+    "class_type": "KSampler",
     "inputs": {
-      "noise": ["7", 0],
-      "guider": ["9", 0],
-      "sampler": ["8", 0],
-      "sigmas": ["6", 0],
-      "latent_image": ["5", 0]
+      "model": ["1", 0],
+      "seed": 0,
+      "steps": 16,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": ["4", 0],
+      "negative": ["5", 0],
+      "latent_image": ["6", 0],
+      "denoise": 1
     }
   },
-  "11": {
+  "8": {
     "class_type": "VAEDecode",
-    "inputs": { "samples": ["10", 0], "vae": ["3", 0] }
+    "inputs": { "samples": ["7", 0], "vae": ["3", 0] }
   },
-  "12": {
+  "9": {
     "class_type": "SaveImage",
-    "inputs": { "filename_prefix": "conceptforge", "images": ["11", 0] }
+    "inputs": { "filename_prefix": "conceptforge", "images": ["8", 0] }
   }
 }
