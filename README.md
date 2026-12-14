@@ -55,8 +55,10 @@ The database and workflow templates live in `~/.local/share/conceptforge/`. To u
 Requires Rust and Node.js.
 
 ```bash
-cd frontend && npm ci && npm run build && cd ..
-cargo build --release   # binary: target/release/conceptforge
+make run                         # build if needed and start
+make run ARGS="--port 9000"      # pass options to the binary
+make build                       # binary: target/release/conceptforge
+make test                        # Rust tests + frontend type-check
 ```
 
 For frontend development, run the binary and `npm run dev` in `frontend/` (proxies `/api` to port 8080). After changing API types in Rust, run `cargo test` to regenerate `frontend/src/bindings/`.
