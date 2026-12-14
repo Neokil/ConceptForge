@@ -56,6 +56,7 @@ export const api = {
   acceptEntry: (id: number) => request<null>("POST", `/entries/${id}/accept`),
   reopenEntry: (id: number) => request<null>("POST", `/entries/${id}/reopen`),
   openFolder: (id: number) => request<null>("POST", `/entries/${id}/open-folder`),
+  cancelJob: (id: number) => request<null>("POST", `/jobs/${id}/cancel`),
   saveReview: (iterationId: number, review: Review) => request<null>("PUT", `/iterations/${iterationId}/review`, review),
 };
 

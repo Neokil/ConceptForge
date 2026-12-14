@@ -96,3 +96,6 @@ td.thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px;
 .review { max-width: 800px; display: flex; flex-direction: column; gap: 0.8rem; }
 details { margin: 0.5rem 0; }
 summary { cursor: pointer; color: var(--muted); }
+.job { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.job .progress { flex: 1; }
+button.small { padding: 0.2rem 0.6rem; font-size: 0.8rem; }

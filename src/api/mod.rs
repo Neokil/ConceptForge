@@ -45,6 +45,7 @@ pub fn router(state: AppStateRef) -> Router {
         .route("/api/entries/{id}/open-folder", post(entries::open_folder))
         .route("/api/iterations/{id}/review", put(entries::review))
         .route("/api/jobs/{id}/retry", post(entries::retry_job))
+        .route("/api/jobs/{id}/cancel", post(entries::cancel_job))
         .route("/api/images/{id}", get(entries::image))
         .route("/api/events", get(events::stream))
         .with_state(state)

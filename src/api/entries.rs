@@ -13,6 +13,7 @@ use crate::db::{self, Concept, Entry, EntryStatus, Image, IterationStatus, Job, 
 use crate::generation::{self, EffectiveConfig};
 use crate::output;
 use crate::settings::{self, GenerationConfig};
+use crate::worker;
 
 #[derive(Serialize, TS)]
 #[ts(export)]
@@ -317,13 +318,46 @@ pub async fn retry_job(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| ApiError::not_found("job"))?;
-    if job.status != JobStatus::Failed {
-        return Err(ApiError::conflict("only failed jobs can be retried"));
+    if !matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
+        return Err(ApiError::conflict(
+            "only failed or cancelled jobs can be retried",
+        ));
     }
     let iteration = db::iteration(&state.db, job.iteration_id)
         .await?
         .ok_or_else(|| ApiError::not_found("iteration"))?;
     generation::start(&state, iteration.entry_id).await?;
+    Ok(Json(()))
+}
+
+/// Cancels a queued job directly; a running job is stopped by the worker.
+pub async fn cancel_job(
+    State(state): State<AppStateRef>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<()>> {
+    let job: Job = sqlx::query_as("SELECT * FROM jobs WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("job"))?;
+    let claimed = sqlx::query("UPDATE jobs SET status = ? WHERE id = ? AND status = ?")
+        .bind(JobStatus::Cancelled)
+        .bind(id)
+        .bind(JobStatus::Queued)
+        .execute(&state.db)
+        .await?
+        .rows_affected()
+        == 1;
+    if claimed {
+        worker::cancel(&state, &job).await?;
+        return Ok(Json(()));
+    }
+    if job.status != JobStatus::Running {
+        return Err(ApiError::conflict(
+            "only queued or running jobs can be cancelled",
+        ));
+    }
+    state.cancel_requests.lock().unwrap().insert(id);
     Ok(Json(()))
 }
 

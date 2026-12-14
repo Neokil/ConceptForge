@@ -64,5 +64,7 @@ pub trait ImageProvider {
         prompt_id: &str,
         progress: &mut (dyn FnMut(f64) + Send),
     ) -> Result<WaitResult>;
+    /// Removes a submitted prompt from the queue or interrupts it if it is running.
+    async fn cancel(&self, prompt_id: &str) -> Result<()>;
     async fn free_memory(&self) -> Result<()>;
 }

@@ -8,10 +8,11 @@ mod settings;
 mod worker;
 mod workflow;
 
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -40,6 +41,8 @@ pub struct AppState {
     pub events: broadcast::Sender<Event>,
     /// Wakes the worker when a job was queued.
     pub wake: Notify,
+    /// Running jobs the user asked to cancel; the worker stops them.
+    pub cancel_requests: Mutex<HashSet<i64>>,
 }
 
 /// Pushed to the frontend via Server-Sent Events whenever an entry or its job changes.
@@ -125,6 +128,7 @@ async fn run(cli: Cli) -> Result<()> {
         workflows_dir,
         events,
         wake: Notify::new(),
+        cancel_requests: Mutex::new(HashSet::new()),
     });
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));

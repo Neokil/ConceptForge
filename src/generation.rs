@@ -136,6 +136,10 @@ pub async fn start(state: &AppState, entry_id: i64) -> Result<()> {
                 .bind(iteration.id)
                 .execute(db)
                 .await?;
+            // A stale cancel request must not stop the retried job.
+            if let Some(job) = db::job_of(db, iteration.id).await? {
+                state.cancel_requests.lock().unwrap().remove(&job.id);
+            }
             sqlx::query(
                 "UPDATE jobs SET status = ?, error = NULL, attempts = attempts + 1, updated_at = ? WHERE iteration_id = ?",
             )

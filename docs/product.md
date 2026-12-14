@@ -91,7 +91,7 @@ One settings screen, persisted in SQLite:
 | Connections | Ollama host + port, ComfyUI host + port, "Test & refresh" button, connection status                   |
 | AI defaults | Prompt LLM (vision-capable), workflow, model per loader node of that workflow                         |
 | Generation  | Variants (default 4), resolution, steps, guidance, seed mode (random / fixed) |
-| Storage     | Output directory (validated for existence and write permission)                                       |
+| Storage     | Output directory (validated for existence and write permission). Can be changed at any time; existing folders are not moved, so move them yourself to keep the images. |
 
 Generation settings are only shown if the selected workflow supports them (§3.3).
 
@@ -157,8 +157,8 @@ workflows/
 
 - **Edit:** an entry's title and description can be edited. The next iteration uses the new values; past iterations keep the values they were generated with in their metadata.
 - **Rename folder:** the folder names of a concept and of an entry can be changed independently of their name/title. The new name is sanitized, must be unique within its parent, and the folder is renamed on disk.
-- **Delete:** a concept or a single entry can be deleted. This removes the database rows and the corresponding folder with all images and metadata, after a confirmation dialog in the UI. Running jobs for it are cancelled first.
-- Editing, renaming and deleting are blocked while the affected entry is generating.
+- **Delete:** a concept or a single entry can be deleted. This removes the database rows and the corresponding folder with all images and metadata, after a confirmation dialog in the UI. A folder that does not exist (e.g. after the output directory was changed) is skipped.
+- Editing, renaming and deleting are blocked while the affected entry is generating; cancel the generation first (§6).
 
 ## 4.3 Entry Status
 
@@ -167,7 +167,7 @@ workflows/
 | `pending`    | Imported, not generated yet                                          |
 | `generating` | A job for the current iteration is queued or running                 |
 | `review`     | Latest iteration complete, waiting for the user                      |
-| `failed`     | Latest job failed; can be retried                                    |
+| `failed`     | Latest job failed or was cancelled; can be retried/continued         |
 | `accepted`   | Finished; skipped by concept-wide generation; can be reopened (→ `review`) |
 
 A concept's progress (counts per status) is derived from its entries.
@@ -272,6 +272,7 @@ The system prompt instructs the model to keep what the selected images do well, 
 - Jobs are stored in SQLite and processed by a single background worker (tokio task), one job at a time.
 - On startup, unfinished jobs are resumed: completed variants are kept, ComfyUI `/history/{prompt_id}` is checked for images that finished during the downtime, and only missing ones are regenerated.
 - An entry has at most one active job. Failures are isolated per entry and can be retried.
+- A queued or running job can be cancelled from the UI. Running requests are aborted and submitted ComfyUI prompts are removed from the queue or interrupted. Finished images are kept; the entry becomes `failed` and *Continue* generates the missing images.
 - Progress (from ComfyUI's `/ws` WebSocket) is pushed to the frontend via Server-Sent Events.
 
 Ollama and ComfyUI share 8 GB VRAM and must never need to be loaded at the same time:
@@ -388,7 +389,8 @@ Implementations: `Ollama`, `ComfyUi`, used as concrete types.
 | POST `/api/entries/{id}/reopen`           | Reopen                                      |
 | POST `/api/entries/{id}/open-folder`      | Open entry folder in file manager           |
 | PUT `/api/iterations/{id}/review`         | Save selection and feedback                 |
-| POST `/api/jobs/{id}/retry`               | Retry failed job                            |
+| POST `/api/jobs/{id}/retry`               | Retry failed or cancelled job               |
+| POST `/api/jobs/{id}/cancel`              | Cancel queued or running job                |
 | GET `/api/events`                         | SSE stream of job progress                  |
 | GET `/api/images/{id}`                    | Serve an image from the output directory    |
 

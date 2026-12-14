@@ -40,12 +40,38 @@ pub async fn run(state: Arc<AppState>) {
         .await;
         match job {
             Ok(Some(job)) => {
-                if let Err(e) = process(&state, &job, &mut comfy_used).await {
-                    tracing::warn!("job {} failed: {e:#}", job.id);
-                    if let Err(e2) = fail(&state, &job, &format!("{e:#}")).await {
-                        tracing::error!("recording failure of job {}: {e2:#}", job.id);
-                    }
+                // Claim the job; it may have been cancelled since it was loaded.
+                let claimed = sqlx::query(
+                    "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+                )
+                .bind(JobStatus::Running)
+                .bind(db::now())
+                .bind(job.id)
+                .bind(JobStatus::Queued)
+                .execute(&state.db)
+                .await
+                .map(|r| r.rows_affected() == 1);
+                if !matches!(claimed, Ok(true)) {
+                    continue;
                 }
+                // Dropping `process` on cancellation aborts any request in flight.
+                let result = tokio::select! {
+                    result = process(&state, &job, &mut comfy_used) => Some(result),
+                    _ = cancel_requested(&state, job.id) => None,
+                };
+                let cancelled = result.is_none() || is_cancel_requested(&state, job.id);
+                let outcome = match result {
+                    Some(Ok(())) if !cancelled => Ok(()),
+                    Some(Err(e)) if !cancelled => {
+                        tracing::warn!("job {} failed: {e:#}", job.id);
+                        fail(&state, &job, JobStatus::Failed, &format!("{e:#}")).await
+                    }
+                    _ => cancel(&state, &job).await,
+                };
+                if let Err(e) = outcome {
+                    tracing::error!("recording the end of job {}: {e:#}", job.id);
+                }
+                state.cancel_requests.lock().unwrap().remove(&job.id);
             }
             Ok(None) => {
                 tokio::select! {
@@ -59,6 +85,39 @@ pub async fn run(state: Arc<AppState>) {
             }
         }
     }
+}
+
+fn is_cancel_requested(state: &AppState, job_id: i64) -> bool {
+    state.cancel_requests.lock().unwrap().contains(&job_id)
+}
+
+async fn cancel_requested(state: &AppState, job_id: i64) {
+    while !is_cancel_requested(state, job_id) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Stops a job: removes its submitted prompts from ComfyUI and marks it cancelled.
+/// Generated images are kept; a retry continues with the missing ones.
+pub async fn cancel(state: &AppState, job: &Job) -> Result<()> {
+    let settings = settings::load(&state.db).await?;
+    let comfy = ComfyUi::new(&settings.comfyui);
+    for image in db::images_of(&state.db, job.iteration_id).await? {
+        if image.status != ImageStatus::Submitted {
+            continue;
+        }
+        if let Some(prompt_id) = &image.comfyui_prompt_id
+            && let Err(e) = comfy.cancel(prompt_id).await
+        {
+            tracing::warn!("could not cancel ComfyUI prompt {prompt_id}: {e:#}");
+        }
+        sqlx::query("UPDATE images SET status = ?, comfyui_prompt_id = NULL WHERE id = ?")
+            .bind(ImageStatus::Pending)
+            .bind(image.id)
+            .execute(&state.db)
+            .await?;
+    }
+    fail(state, job, JobStatus::Cancelled, "Cancelled by user").await
 }
 
 async fn update_job(
@@ -297,10 +356,10 @@ async fn finish(state: &AppState, job: &Job, iteration: &db::Iteration) -> Resul
     Ok(())
 }
 
-async fn fail(state: &AppState, job: &Job, error: &str) -> Result<()> {
+async fn fail(state: &AppState, job: &Job, status: JobStatus, error: &str) -> Result<()> {
     let db = &state.db;
     sqlx::query("UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?")
-        .bind(JobStatus::Failed)
+        .bind(status)
         .bind(error)
         .bind(db::now())
         .bind(job.id)

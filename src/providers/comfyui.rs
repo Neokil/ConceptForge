@@ -236,6 +236,26 @@ impl ImageProvider for ComfyUi {
         }
     }
 
+    async fn cancel(&self, prompt_id: &str) -> Result<()> {
+        let running = self.in_queue(prompt_id).await?;
+        self.client
+            .post(format!("{}/queue", self.base))
+            .json(&json!({ "delete": [prompt_id] }))
+            .send()
+            .await?
+            .error_for_status()?;
+        if running {
+            // Newer ComfyUI versions only interrupt the given prompt; older ones the current one.
+            self.client
+                .post(format!("{}/interrupt", self.base))
+                .json(&json!({ "prompt_id": prompt_id }))
+                .send()
+                .await?
+                .error_for_status()?;
+        }
+        Ok(())
+    }
+
     async fn free_memory(&self) -> Result<()> {
         self.client
             .post(format!("{}/free", self.base))

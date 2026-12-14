@@ -170,9 +170,13 @@ export function EntryPage({ id }: { id: number }) {
         {entry.status === "generating" && <JobProgress job={job} />}
         {entry.status === "failed" && (
           <div>
-            <p className="error">Generation failed: {latest?.error ?? job?.error}</p>
+            {job?.status === "cancelled" ? (
+              <p className="hint">Generation cancelled. Images that were already generated are kept.</p>
+            ) : (
+              <p className="error">Generation failed: {latest?.error ?? job?.error}</p>
+            )}
             <button className="primary" onClick={generate}>
-              Retry
+              {job?.status === "cancelled" ? "Continue" : "Retry"}
             </button>
           </div>
         )}
