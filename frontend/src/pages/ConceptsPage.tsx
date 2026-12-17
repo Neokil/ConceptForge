@@ -70,7 +70,11 @@ export function ConceptsPage() {
         <ErrorText error={error} />
         {result && (
           <div className="notice">
-            Imported {result.imported} entries into <a href={`#/concepts/${result.concept.id}`}>{result.concept.name}</a>.
+            Imported {result.imported} entries into <a href={`#/concepts/${result.concept.id}`}>{result.concept.name}</a>{" "}
+            and queued {result.generation.started} for their first iteration.
+            {result.generation.errors.length > 0 && (
+              <p className="error">Could not queue: {[...new Set(result.generation.errors)].join("; ")}</p>
+            )}
             {result.skipped.length > 0 && (
               <ul>
                 {result.skipped.map((s) => (

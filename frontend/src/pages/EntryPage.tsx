@@ -5,6 +5,7 @@ import type { IterationDetails } from "../bindings/IterationDetails";
 import type { Job } from "../bindings/Job";
 import type { WorkflowDetails } from "../bindings/WorkflowDetails";
 import { ConfigEditor } from "../components/ConfigEditor";
+import { NextEntryButton } from "../components/NextEntryButton";
 import { ErrorText, JobProgress, StatusBadge, action } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
 
@@ -120,6 +121,7 @@ export function EntryPage({ id }: { id: number }) {
             </p>
           </div>
           <div className="row">
+            <NextEntryButton conceptId={concept.id} entryId={id} />
             <button onClick={action(setError, () => api.openFolder(id))}>Open folder</button>
             <button
               disabled={locked}

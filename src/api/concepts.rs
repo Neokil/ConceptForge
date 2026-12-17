@@ -75,6 +75,8 @@ pub struct ImportResult {
     pub concept: Concept,
     pub imported: usize,
     pub skipped: Vec<SkippedRow>,
+    /// The first iteration of every imported entry is queued right away.
+    pub generation: GenerateResult,
 }
 
 struct Row {
@@ -237,11 +239,15 @@ pub async fn import(
     }
     .await;
     match result {
-        Ok(concept) => Ok(Json(ImportResult {
-            concept,
-            imported: entries.len(),
-            skipped,
-        })),
+        Ok(concept) => {
+            let generation = start_open_entries(&state, concept.id).await?;
+            Ok(Json(ImportResult {
+                concept,
+                imported: entries.len(),
+                skipped,
+                generation,
+            }))
+        }
         Err(e) => {
             let _ = output::remove_folder(&concept_dir);
             Err(e.into())
@@ -425,6 +431,10 @@ pub async fn generate(
     db::concept(&state.db, id)
         .await?
         .ok_or_else(|| ApiError::not_found("concept"))?;
+    Ok(Json(start_open_entries(&state, id).await?))
+}
+
+async fn start_open_entries(state: &AppStateRef, id: i64) -> ApiResult<GenerateResult> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM entries WHERE concept_id = ? AND status IN ('pending', 'review', 'failed') ORDER BY number",
     )
@@ -436,12 +446,12 @@ pub async fn generate(
         errors: Vec::new(),
     };
     for entry_id in ids {
-        match generation::start(&state, entry_id).await {
+        match generation::start(state, entry_id).await {
             Ok(()) => result.started += 1,
             Err(e) => result.errors.push(format!("{e:#}")),
         }
     }
-    Ok(Json(result))
+    Ok(result)
 }
 
 #[cfg(test)]

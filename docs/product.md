@@ -153,6 +153,7 @@ workflows/
 ## 4.1 CSV Import
 
 - One import creates one concept. Its name defaults to the CSV file name and can be edited.
+- The first iteration of every imported entry is queued right away.
 - UTF-8, header row required, columns `title` and `description` (both required). Other columns are ignored. Rows with missing values are reported and skipped.
 - Every row becomes an entry with a sequential **entry number**, starting at 1 in each concept. Numbers are unique within the concept and never reused or renumbered (not even after deletion).
 
@@ -243,7 +244,7 @@ Starting generation for a `failed` entry retries its failed iteration: already g
 
 ## 5.2 Review
 
-The review screen shows the entry number, title, description, iteration number, effective configuration (default vs. overridden), the image gallery, selection controls (any number, including zero), an optional feedback field, and the actions *Accept* and *Next iteration*.
+The review screen shows the entry number, title, description, iteration number, effective configuration (default vs. overridden), the image gallery, selection controls (any number, including zero), an optional feedback field, and the actions *Accept* and *Next iteration*. A *Next to review* button jumps to the next entry of the concept that waits for review (by number, wrapping around), so the user can review one entry after another without going back to the overview.
 
 The history view lists previous iterations with their images, selections, feedback, prompts and configuration, and has a button to open the entry folder in the system file manager.
 
