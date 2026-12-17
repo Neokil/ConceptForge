@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::SqlitePool;
@@ -20,21 +21,59 @@ pub struct Settings {
     pub output_directory: Option<String>,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            ollama: Connection {
-                host: "localhost".into(),
-                port: 11434,
-            },
-            comfyui: Connection {
-                host: "localhost".into(),
-                port: 8188,
-            },
-            defaults: GenerationConfig::default(),
-            output_directory: None,
-        }
-    }
+/// Defaults for everything not saved in the settings yet. System-specific values
+/// come from `CONCEPTFORGE_*` environment variables, which may be set in a `.env` file.
+static DEFAULTS: OnceLock<Settings> = OnceLock::new();
+
+const DEFAULT_PROMPT_LLM: &str = "qwen3-vl:4b-instruct";
+const DEFAULT_WORKFLOW: &str = "flux-klein/standard";
+
+pub fn defaults_from_env() -> Result<Settings> {
+    let text = |name: &str, fallback: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| fallback.to_string())
+    };
+    let port = |name: &str, fallback: u16| -> Result<u16> {
+        let value = text(name, &fallback.to_string());
+        value
+            .parse()
+            .with_context(|| format!("{name}={value:?} is not a valid port"))
+    };
+    let home = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf());
+    let output = text("CONCEPTFORGE_OUTPUT_DIR", "~/ConceptForge");
+    let output = match (output.strip_prefix("~/"), &home) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().to_string(),
+        _ => output,
+    };
+    Ok(Settings {
+        ollama: Connection {
+            host: text("CONCEPTFORGE_OLLAMA_HOST", "localhost"),
+            port: port("CONCEPTFORGE_OLLAMA_PORT", 11434)?,
+        },
+        comfyui: Connection {
+            host: text("CONCEPTFORGE_COMFYUI_HOST", "localhost"),
+            port: port("CONCEPTFORGE_COMFYUI_PORT", 8188)?,
+        },
+        defaults: GenerationConfig {
+            prompt_llm: Some(text("CONCEPTFORGE_PROMPT_LLM", DEFAULT_PROMPT_LLM)),
+            workflow: Some(text("CONCEPTFORGE_WORKFLOW", DEFAULT_WORKFLOW)),
+            ..GenerationConfig::default()
+        },
+        output_directory: Some(output),
+    })
+}
+
+/// Sets the defaults; called once at startup after reading the environment.
+pub fn set_defaults(defaults: Settings) {
+    let _ = DEFAULTS.set(defaults);
+}
+
+pub fn defaults() -> &'static Settings {
+    DEFAULTS
+        .get_or_init(|| defaults_from_env().expect("invalid CONCEPTFORGE_* environment variables"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -109,9 +148,28 @@ pub async fn load(db: &SqlitePool) -> Result<Settings> {
         .fetch_optional(db)
         .await?;
     Ok(match row {
-        Some((json,)) => serde_json::from_str(&json)?,
-        None => Settings::default(),
-    })
+        Some((json,)) => serde_json::from_str::<Settings>(&json)?,
+        None => defaults().clone(),
+    }
+    .with_missing_defaults())
+}
+
+impl Settings {
+    /// Fills values that are not set with the defaults, so the app works without setup.
+    fn with_missing_defaults(mut self) -> Self {
+        let defaults = defaults();
+        let blank = |v: &Option<String>| v.as_deref().is_none_or(|v| v.trim().is_empty());
+        if blank(&self.output_directory) {
+            self.output_directory = defaults.output_directory.clone();
+        }
+        if blank(&self.defaults.prompt_llm) {
+            self.defaults.prompt_llm = defaults.defaults.prompt_llm.clone();
+        }
+        if blank(&self.defaults.workflow) {
+            self.defaults.workflow = defaults.defaults.workflow.clone();
+        }
+        self
+    }
 }
 
 pub async fn save(db: &SqlitePool, settings: &Settings) -> Result<()> {

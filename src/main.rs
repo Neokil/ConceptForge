@@ -28,7 +28,7 @@ use crate::db::{Job, JobStep};
 #[command(version)]
 struct Cli {
     /// Port of the web UI (only reachable from this machine).
-    #[arg(long, default_value_t = 8080)]
+    #[arg(long, env = "CONCEPTFORGE_PORT", default_value_t = 8080)]
     port: u16,
     /// Do not open the web UI in the default browser.
     #[arg(long)]
@@ -103,7 +103,9 @@ async fn main() -> ExitCode {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    match run(Cli::parse()).await {
+    // System-specific defaults may come from a .env file; real environment variables win.
+    let env_file = dotenvy::dotenv();
+    match run(Cli::parse(), env_file).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e:#}");
@@ -112,7 +114,13 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> Result<()> {
+async fn run(cli: Cli, env_file: dotenvy::Result<PathBuf>) -> Result<()> {
+    match env_file {
+        Ok(path) => tracing::info!("loaded defaults from {}", path.display()),
+        Err(e) if e.not_found() => {}
+        Err(e) => return Err(e).context("reading .env"),
+    }
+    settings::set_defaults(settings::defaults_from_env()?);
     let dirs = directories::ProjectDirs::from("", "", "conceptforge")
         .context("cannot determine the user data directory")?;
     let data_dir = dirs.data_dir();
@@ -121,6 +129,16 @@ async fn run(cli: Cli) -> Result<()> {
     let workflows_dir = data_dir.join("workflows");
     workflow::install_bundled(&workflows_dir)?;
     let db = db::connect(&data_dir.join("conceptforge.db")).await?;
+
+    // Create the default output directory so the app works without any setup.
+    let current = settings::load(&db).await?;
+    if current.output_directory == settings::defaults().output_directory
+        && let Ok(dir) = current.output_dir()
+        && !dir.exists()
+    {
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        tracing::info!("created output directory {}", dir.display());
+    }
 
     let (events, _) = broadcast::channel(256);
     let state = Arc::new(AppState {

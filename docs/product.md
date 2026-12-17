@@ -76,6 +76,7 @@ conceptforge [--port 8080] [--no-browser]
 - The web server binds to `127.0.0.1` only. It is not reachable from other machines, so there are no users and no authentication.
 - As soon as the server is listening, it prints the URL, e.g. `ConceptForge running at http://localhost:8080`, and opens it in the default browser (`open` crate, i.e. `xdg-open` on Linux). `--no-browser` disables this.
 - If the port is in use, exit with a clear error message.
+- Settings are pre-filled so the app works without setup. Defaults for system-specific values (Ollama/ComfyUI host and port, prompt LLM, workflow, output directory, web UI port) come from `CONCEPTFORGE_*` environment variables, read from a `.env` file in the working directory if present (see `.env.example`); real environment variables win. Values saved in Settings take precedence over these defaults; unset values fall back to them. The default output directory is created on startup if it does not exist.
 - The database lives in the user data directory (`~/.local/share/conceptforge/`, via the `directories` crate). Workflow templates live in `~/.local/share/conceptforge/workflows/`; the bundled default workflow is copied there on first start.
 
 ---

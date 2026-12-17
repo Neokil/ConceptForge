@@ -35,7 +35,7 @@ Only allow access from your own machine in the firewall; neither service has aut
 
    It prints `ConceptForge running at http://localhost:8080` and opens it in your browser. The UI is only reachable from the local machine.
 
-2. In **Settings**, enter the host and port of Ollama and ComfyUI, pick the default models and workflow, and choose an output directory.
+2. Settings are pre-filled, so this works without setup if the defaults fit. To set defaults for your machines, copy `.env.example` to `.env` (in the directory you start the app from) and adjust the hosts, model and output directory. Anything you change in **Settings** takes precedence over `.env`.
 
 3. Import a CSV with the columns `title` and `description`:
 
