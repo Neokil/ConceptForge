@@ -8,9 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
+use super::concepts::GenerateResult;
 use super::{ApiError, ApiResult, AppStateRef};
-use crate::db::{self, Concept, Entry, EntryStatus, Image, IterationStatus, Job, JobStatus};
+use crate::character::{self, CharacterModelMode, EntryType, RequiredAnimation};
+use crate::db::{
+    self, Concept, Entry, EntryStatus, Image, ImageStatus, IterationStatus, Job, JobStatus,
+    JobStep, ModelRevision,
+};
 use crate::generation::{self, EffectiveConfig};
+use crate::model_quality::ModelQuality;
 use crate::output;
 use crate::settings::{self, GenerationConfig};
 use crate::worker;
@@ -32,6 +38,7 @@ pub struct IterationDetails {
     pub created_at: String,
     pub completed_at: Option<String>,
     pub images: Vec<Image>,
+    pub models: Vec<ModelRevision>,
 }
 
 #[derive(Serialize, TS)]
@@ -48,6 +55,8 @@ pub struct EntryDetails {
     pub iterations: Vec<IterationDetails>,
     /// Job of the latest iteration.
     pub job: Option<Job>,
+    pub automatic_model_quality: ModelQuality,
+    pub character_outputs: Vec<crate::character::CharacterOutput>,
 }
 
 async fn load_entry(state: &AppStateRef, id: i64) -> ApiResult<Entry> {
@@ -67,9 +76,12 @@ pub async fn details(
     let settings = settings::load(&state.db).await?;
     let overrides: Value = serde_json::from_str(&entry.overrides)?;
     let config = settings::apply_overrides(&settings.defaults, &overrides)?;
+    let automatic_model_quality = ModelQuality::Auto.resolve(&entry.title, &entry.description);
     let mut iterations = Vec::new();
     let mut job = None;
+    let mut latest_id = None;
     for iteration in db::iterations_of(&state.db, id).await? {
+        latest_id = Some(iteration.id);
         job = db::job_of(&state.db, iteration.id).await?;
         iterations.push(IterationDetails {
             id: iteration.id,
@@ -86,17 +98,67 @@ pub async fn details(
             created_at: iteration.created_at,
             completed_at: iteration.completed_at,
             images: db::images_of(&state.db, iteration.id).await?,
+            models: db::models_of(&state.db, iteration.id).await?,
         });
     }
+    let character_outputs = match latest_id {
+        Some(id) if entry.entry_type == EntryType::Character => {
+            character::outputs(&state.db, id).await?
+        }
+        _ => Vec::new(),
+    };
     Ok(Json(EntryDetails {
         entry,
         concept,
         overrides,
         defaults: settings.defaults,
         config,
+        automatic_model_quality,
         iterations,
         job,
+        character_outputs,
     }))
+}
+
+pub async fn set_model_quality(
+    State(state): State<AppStateRef>,
+    Path(id): Path<i64>,
+    Json(quality): Json<ModelQuality>,
+) -> ApiResult<Json<()>> {
+    let changed = sqlx::query("UPDATE entries SET model_quality = ?, updated_at = ? WHERE id = ?")
+        .bind(quality)
+        .bind(db::now())
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Err(ApiError::not_found("entry"));
+    }
+    state.emit(id).await;
+    Ok(Json(()))
+}
+
+pub async fn set_character_model_mode(
+    State(state): State<AppStateRef>,
+    Path(id): Path<i64>,
+    Json(mode): Json<CharacterModelMode>,
+) -> ApiResult<Json<()>> {
+    // This is a preference for future runs. Changing it does not touch the
+    // approved front reference, entry status, or any running jobs.
+    let updated = sqlx::query(
+        "UPDATE entries SET character_model_mode = ?, updated_at = ?
+         WHERE id = ? AND entry_type = 'character'",
+    )
+    .bind(mode)
+    .bind(db::now())
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::not_found("character entry"));
+    }
+    state.emit(id).await;
+    Ok(Json(()))
 }
 
 #[derive(Deserialize, TS)]
@@ -111,6 +173,7 @@ pub struct EntryUpdate {
         optional
     )]
     pub overrides: Option<Value>,
+    pub animations: Option<Vec<RequiredAnimation>>,
 }
 
 pub async fn update(
@@ -119,7 +182,7 @@ pub async fn update(
     Json(update): Json<EntryUpdate>,
 ) -> ApiResult<Json<Entry>> {
     let entry = load_entry(&state, id).await?;
-    if entry.status == EntryStatus::Generating {
+    if entry.status == EntryStatus::Generating || db::idle_models_active(&state.db, id).await? {
         return Err(ApiError::conflict(
             "the entry cannot be changed while it is generating",
         ));
@@ -136,6 +199,16 @@ pub async fn update(
     let description =
         non_empty(update.description, "description")?.unwrap_or(entry.description.clone());
     let settings = settings::load(&state.db).await?;
+    let animations = if let Some(mut animations) = update.animations {
+        if entry.entry_type != EntryType::Character {
+            return Err(ApiError::bad_request("only characters can have animations"));
+        }
+        character::validate_animations(&mut animations)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        Some(sqlx::types::Json(animations))
+    } else {
+        None
+    };
     let overrides = match update.overrides {
         Some(overrides) => serde_json::to_string(&settings::normalize_overrides(
             &settings.defaults,
@@ -173,38 +246,69 @@ pub async fn update(
         None => entry.folder_name.clone(),
     };
     let entry: Entry = sqlx::query_as(
-        "UPDATE entries SET title = ?, description = ?, folder_name = ?, overrides = ?, updated_at = ?
+        "UPDATE entries SET title = ?, description = ?, folder_name = ?, overrides = ?,
+                            animations = COALESCE(?, animations), updated_at = ?
          WHERE id = ? RETURNING *",
     )
     .bind(title)
     .bind(description)
     .bind(folder_name)
     .bind(overrides)
+    .bind(animations)
     .bind(db::now())
     .bind(id)
     .fetch_one(&state.db)
     .await?;
+    if entry.entry_type == EntryType::Character
+        && entry.status == EntryStatus::Accepted
+        && let Some(iteration) = db::latest_iteration(&state.db, id).await?
+        && character::review_status(&entry, &character::outputs(&state.db, iteration.id).await?)
+            != EntryStatus::Accepted
+    {
+        let entry = sqlx::query_as(
+            "UPDATE entries SET status='images_accepted' WHERE id=? AND status='accepted' RETURNING *",
+        ).bind(id).fetch_optional(&state.db).await?;
+        if let Some(entry) = entry {
+            state.emit(id).await;
+            return Ok(Json(entry));
+        }
+    }
     Ok(Json(entry))
 }
 
 pub async fn delete(State(state): State<AppStateRef>, Path(id): Path<i64>) -> ApiResult<Json<()>> {
-    let entry = load_entry(&state, id).await?;
-    if entry.status == EntryStatus::Generating {
+    let settings = settings::load(&state.db).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let entry: Entry = sqlx::query_as("SELECT * FROM entries WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::not_found("entry"))?;
+    if entry.status == EntryStatus::Generating || db::idle_models_active(&mut *tx, id).await? {
         return Err(ApiError::conflict(
             "the entry cannot be deleted while it is generating",
         ));
     }
-    let concept = db::concept(&state.db, entry.concept_id)
+    let concept: Concept = sqlx::query_as("SELECT * FROM concepts WHERE id = ?")
+        .bind(entry.concept_id)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| ApiError::not_found("concept"))?;
-    let settings = settings::load(&state.db).await?;
     if let Ok(dir) = generation::entry_path(&settings, &concept, &entry) {
         output::remove_folder(&dir)?;
     }
     sqlx::query("DELETE FROM entries WHERE id = ?")
         .bind(id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    let queued = crate::approval::queue_ready_models(&mut tx, Some(entry.concept_id)).await?;
+    tx.commit().await?;
+    if !queued.is_empty() {
+        state.wake.notify_one();
+        for id in queued {
+            state.emit(id).await;
+        }
+    }
     Ok(Json(()))
 }
 
@@ -217,29 +321,99 @@ pub async fn generate(
     Ok(Json(()))
 }
 
-async fn transition(
-    state: &AppStateRef,
-    id: i64,
-    from: EntryStatus,
-    to: EntryStatus,
+#[derive(Deserialize, TS)]
+#[ts(export)]
+pub struct AcceptReview {
+    pub iteration_id: i64,
+    pub review: Review,
+}
+
+pub async fn accept(
+    State(state): State<AppStateRef>,
+    Path(id): Path<i64>,
+    review: Option<Json<AcceptReview>>,
 ) -> ApiResult<Json<()>> {
-    let entry = load_entry(state, id).await?;
-    if entry.status != from {
+    let entry = load_entry(&state, id).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let now = db::now();
+    let updated = sqlx::query("UPDATE entries SET status = 'generating', updated_at = ? WHERE id = ? AND status = 'review'")
+        .bind(&now).bind(id).execute(&mut *tx).await?.rows_affected();
+    if updated != 1 {
         return Err(ApiError::conflict(
-            format!("the entry is {:?}, not {from:?}", entry.status).to_lowercase(),
+            "only an entry in review can be accepted",
         ));
     }
-    db::set_entry_status(&state.db, id, to).await?;
+    let iteration = db::latest_iteration(&mut *tx, id)
+        .await?
+        .filter(|iteration| iteration.status == IterationStatus::Review)
+        .ok_or_else(|| ApiError::conflict("there is no completed iteration to accept"))?;
+    if let Some(Json(review)) = review {
+        if review.iteration_id != iteration.id {
+            return Err(ApiError::conflict(
+                "the iteration changed; review the latest images before accepting",
+            ));
+        }
+        let images = db::images_of(&mut *tx, iteration.id).await?;
+        if review.review.selected.iter().any(|variant| {
+            !images
+                .iter()
+                .any(|image| image.variant == *variant && image.status == ImageStatus::Done)
+        }) {
+            return Err(ApiError::conflict(
+                "a selected image is no longer available",
+            ));
+        }
+        save_review(&mut tx, iteration.id, review.review).await?;
+    }
+    if entry.entry_type == EntryType::Character {
+        let selected: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM images WHERE iteration_id = ? AND selected AND status = 'done'",
+        )
+        .bind(iteration.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if selected != 1 {
+            return Err(ApiError::bad_request(
+                "select one front reference for the character",
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO jobs (iteration_id, status, step, created_at, updated_at)
+                 VALUES (?, 'queued', 'finalize', ?, ?)",
+    )
+    .bind(iteration.id)
+    .bind(&now)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     state.emit(id).await;
+    state.wake.notify_one();
     Ok(Json(()))
 }
 
-pub async fn accept(State(state): State<AppStateRef>, Path(id): Path<i64>) -> ApiResult<Json<()>> {
-    transition(&state, id, EntryStatus::Review, EntryStatus::Accepted).await
-}
-
 pub async fn reopen(State(state): State<AppStateRef>, Path(id): Path<i64>) -> ApiResult<Json<()>> {
-    transition(&state, id, EntryStatus::Accepted, EntryStatus::Review).await
+    load_entry(&state, id).await?;
+    let updated = sqlx::query(
+        "UPDATE entries SET status = 'review', updated_at = ? WHERE id = ?
+         AND status IN ('accepted', 'images_accepted', 'model_review')
+         AND NOT EXISTS (SELECT 1 FROM jobs j JOIN iterations i ON i.id = j.iteration_id
+                         WHERE i.entry_id = entries.id AND j.idle_model_id IS NOT NULL
+                           AND j.status IN ('queued', 'running'))",
+    )
+    .bind(db::now())
+    .bind(id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(ApiError::conflict(
+            "only an accepted entry without active generation can be reopened",
+        ));
+    }
+    state.emit(id).await;
+    Ok(Json(()))
 }
 
 pub async fn open_folder(
@@ -274,20 +448,35 @@ pub async fn review(
     let iteration = db::iteration(&state.db, id)
         .await?
         .ok_or_else(|| ApiError::not_found("iteration"))?;
-    let entry = load_entry(&state, iteration.entry_id).await?;
-    let latest = db::latest_iteration(&state.db, entry.id)
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let entry = sqlx::query_scalar::<_, EntryStatus>("SELECT status FROM entries WHERE id = ?")
+        .bind(iteration.entry_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let latest = db::latest_iteration(&mut *tx, iteration.entry_id)
         .await?
         .map(|i| i.id);
-    if entry.status != EntryStatus::Review || latest != Some(id) {
+    if entry != Some(EntryStatus::Review) || latest != Some(id) {
         return Err(ApiError::conflict(
             "only the latest iteration of an entry in review can be reviewed",
         ));
     }
+    save_review(&mut tx, id, review).await?;
+    tx.commit().await?;
+    if let Some(entry) = db::entry(&state.db, iteration.entry_id).await?
+        && entry.status == EntryStatus::Review
+    {
+        generation::write_metadata(&state, id).await?;
+    }
+    Ok(Json(()))
+}
+
+async fn save_review(tx: &mut sqlx::SqliteConnection, id: i64, review: Review) -> ApiResult<()> {
     let feedback = review
         .feedback
-        .map(|f| f.trim().to_string())
+        .as_deref()
+        .map(str::trim)
         .filter(|f| !f.is_empty());
-    let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE iterations SET review_feedback = ? WHERE id = ?")
         .bind(feedback)
         .bind(id)
@@ -298,15 +487,13 @@ pub async fn review(
         .execute(&mut *tx)
         .await?;
     for variant in review.selected {
-        sqlx::query("UPDATE images SET selected = 1 WHERE iteration_id = ? AND variant = ?")
+        sqlx::query("UPDATE images SET selected = 1 WHERE iteration_id = ? AND variant = ? AND status = 'done'")
             .bind(id)
             .bind(variant)
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
-    generation::write_metadata(&state, id).await?;
-    Ok(Json(()))
+    Ok(())
 }
 
 pub async fn retry_job(
@@ -318,7 +505,9 @@ pub async fn retry_job(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| ApiError::not_found("job"))?;
-    if !matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
+    if job.idle_model_id.is_some()
+        || !matches!(job.status, JobStatus::Failed | JobStatus::Cancelled)
+    {
         return Err(ApiError::conflict(
             "only failed or cancelled jobs can be retried",
         ));
@@ -326,8 +515,38 @@ pub async fn retry_job(
     let iteration = db::iteration(&state.db, job.iteration_id)
         .await?
         .ok_or_else(|| ApiError::not_found("iteration"))?;
-    generation::start(&state, iteration.entry_id).await?;
+    generation::retry(&state, iteration.entry_id, job.id, job.status).await?;
     Ok(Json(()))
+}
+
+pub async fn retry_failed_jobs(
+    State(state): State<AppStateRef>,
+) -> ApiResult<Json<GenerateResult>> {
+    let failed: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT e.id, e.title, j.id
+         FROM entries e
+         JOIN iterations i ON i.id = (
+             SELECT id FROM iterations WHERE entry_id = e.id ORDER BY number DESC LIMIT 1
+         )
+         JOIN jobs j ON j.id = (
+             SELECT id FROM jobs WHERE iteration_id = i.id ORDER BY id DESC LIMIT 1
+         )
+         WHERE e.status = 'failed' AND j.status = 'failed' AND j.idle_model_id IS NULL
+         ORDER BY e.concept_id, e.number",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut result = GenerateResult {
+        started: 0,
+        errors: Vec::new(),
+    };
+    for (entry_id, title, job_id) in failed {
+        match generation::retry(&state, entry_id, job_id, JobStatus::Failed).await {
+            Ok(()) => result.started += 1,
+            Err(error) => result.errors.push(format!("{title}: {error:#}")),
+        }
+    }
+    Ok(Json(result))
 }
 
 /// Cancels a queued job directly; a running job is stopped by the worker.
@@ -340,6 +559,11 @@ pub async fn cancel_job(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| ApiError::not_found("job"))?;
+    if job.step == JobStep::Finalize {
+        return Err(ApiError::conflict(
+            "finalizing an accepted review cannot be cancelled",
+        ));
+    }
     let claimed = sqlx::query("UPDATE jobs SET status = ? WHERE id = ? AND status = ?")
         .bind(JobStatus::Cancelled)
         .bind(id)
@@ -352,7 +576,11 @@ pub async fn cancel_job(
         worker::cancel(&state, &job).await?;
         return Ok(Json(()));
     }
-    if job.status != JobStatus::Running {
+    let status = sqlx::query_scalar::<_, JobStatus>("SELECT status FROM jobs WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    if status != Some(JobStatus::Running) {
         return Err(ApiError::conflict(
             "only queued or running jobs can be cancelled",
         ));
@@ -370,13 +598,28 @@ pub async fn image(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| ApiError::not_found("image"))?;
-    let filename = image
-        .filename
-        .ok_or_else(|| ApiError::not_found("image file"))?;
-    let iteration = db::iteration(&state.db, image.iteration_id)
+    asset_file(&state, image.iteration_id, image.filename, false).await
+}
+
+pub async fn model(
+    State(state): State<AppStateRef>,
+    Path(id): Path<i64>,
+) -> ApiResult<impl IntoResponse> {
+    super::models::latest(&state, id).await
+}
+
+pub(super) async fn asset_file(
+    state: &AppStateRef,
+    iteration_id: i64,
+    filename: Option<String>,
+    model: bool,
+) -> ApiResult<axum::response::Response> {
+    let file_kind = if model { "model file" } else { "image file" };
+    let filename = filename.ok_or_else(|| ApiError::not_found(file_kind))?;
+    let iteration = db::iteration(&state.db, iteration_id)
         .await?
         .ok_or_else(|| ApiError::not_found("iteration"))?;
-    let entry = load_entry(&state, iteration.entry_id).await?;
+    let entry = load_entry(state, iteration.entry_id).await?;
     let concept = db::concept(&state.db, entry.concept_id)
         .await?
         .ok_or_else(|| ApiError::not_found("concept"))?;
@@ -384,7 +627,20 @@ pub async fn image(
     let path = generation::entry_path(&settings, &concept, &entry)?.join(&filename);
     let bytes = tokio::fs::read(&path)
         .await
-        .map_err(|_| ApiError::not_found("image file"))?;
+        .map_err(|_| ApiError::not_found(file_kind))?;
+    if model {
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "model/gltf-binary".to_owned()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{filename}\""),
+                ),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
     let mime = match output::image_extension(&bytes) {
         Some("png") => "image/png",
         Some("jpg") => "image/jpeg",
@@ -397,5 +653,6 @@ pub async fn image(
             (header::CACHE_CONTROL, "no-cache"),
         ],
         bytes,
-    ))
+    )
+        .into_response())
 }

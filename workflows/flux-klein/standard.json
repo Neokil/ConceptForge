@@ -43,7 +43,7 @@
     "inputs": { "samples": ["7", 0], "vae": ["3", 0] }
   },
   "9": {
-    "class_type": "SaveImage",
-    "inputs": { "filename_prefix": "conceptforge", "images": ["8", 0] }
+    "class_type": "PreviewImage",
+    "inputs": { "images": ["8", 0] }
   }
 }

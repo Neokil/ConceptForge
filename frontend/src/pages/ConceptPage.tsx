@@ -95,18 +95,19 @@ export function ConceptPage({ id }: { id: number }) {
           </tr>
         </thead>
         <tbody>
-          {entries.map(({ entry, iteration, thumbnail }) => (
+          {entries.map(({ entry, iteration, thumbnail, job }) => (
             <tr key={entry.id} onClick={() => (window.location.hash = `#/entries/${entry.id}`)}>
               <td className="thumb">{thumbnail != null && <img src={imageUrl(thumbnail)} alt="" />}</td>
               <td>{entry.number}</td>
               <td>
                 <a href={`#/entries/${entry.id}`}>{entry.title}</a>
+                {entry.entry_type === "character" && <span className="hint"> · Character</span>}
                 <div className="hint clamp">{entry.description}</div>
               </td>
               <td>{iteration ?? "–"}</td>
               <td>
                 <StatusBadge status={entry.status} />
-                {entry.status === "generating" && <JobProgress job={jobs[entry.id]} />}
+                {entry.status === "generating" && <JobProgress job={jobs[entry.id] ?? job} />}
               </td>
             </tr>
           ))}

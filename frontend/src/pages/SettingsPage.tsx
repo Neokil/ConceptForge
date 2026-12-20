@@ -15,7 +15,7 @@ export function SettingsPage() {
 
   const refreshProviders = async (s: Settings) => {
     const [result, wf] = await Promise.all([
-      api.testConnections({ ollama: s.ollama, comfyui: s.comfyui }),
+      api.testConnections({ ollama: s.ollama, comfyui: s.comfyui, modly: s.modly }),
       api.workflows(),
     ]);
     setTest(result);
@@ -43,7 +43,7 @@ export function SettingsPage() {
     await refreshProviders(result);
   });
 
-  const connection = (key: "ollama" | "comfyui", label: string) => {
+  const connection = (key: "ollama" | "comfyui" | "modly", label: string) => {
     const status = test?.[key];
     return (
       <fieldset>
@@ -56,6 +56,16 @@ export function SettingsPage() {
               onChange={(e) => update({ [key]: { ...settings[key], host: e.target.value } })}
             />
           </label>
+          {key === "modly" && (
+            <label>
+              <span>Image-to-3D model ID</span>
+              <input list="modly-models" value={settings.modly_model}
+                onChange={(e) => update({ modly_model: e.target.value })} />
+              <datalist id="modly-models">
+                {status?.models.map((model) => <option key={model} value={model} />)}
+              </datalist>
+            </label>
+          )}
           <label>
             <span>Port</span>
             <input
@@ -65,6 +75,16 @@ export function SettingsPage() {
             />
           </label>
         </div>
+        {key === "modly" && (
+          <>
+            <label className="filter-toggle">
+              <input type="checkbox" checked={settings.modly_game_assets}
+                onChange={(event) => update({ modly_game_assets: event.target.checked })} />
+              Prepare game assets and bake textures
+            </label>
+            <p className="hint">Runs Modly’s Prepare for Game preset and TRELLIS.2 Texture Mesh after shape generation.</p>
+          </>
+        )}
         {status && (
           <p className={status.ok ? "ok" : "error"}>
             {status.ok ? "Connected" : `Disconnected: ${status.error}`}
@@ -82,6 +102,7 @@ export function SettingsPage() {
         <h2>Connections</h2>
         {connection("ollama", "Ollama")}
         {connection("comfyui", "ComfyUI")}
+        {connection("modly", "Modly")}
         <button onClick={action(setError, () => refreshProviders(settings))}>Test &amp; refresh</button>
       </section>
       <section>
@@ -92,6 +113,18 @@ export function SettingsPage() {
           workflows={workflows}
           llmModels={test?.ollama.models ?? []}
         />
+        <label className="filter-toggle">
+          <input type="checkbox" checked={settings.exclude_ground}
+            onChange={(event) => update({ exclude_ground: event.target.checked })} />
+          Exclude ground from 3D reference images
+        </label>
+        <p className="hint">Ask for isolated assets without a floor, terrain, staging base, or cast shadow. Applies to newly generated reference images.</p>
+        <label className="filter-toggle">
+          <input type="checkbox" checked={settings.idle_model_variants}
+            onChange={(event) => update({ idle_model_variants: event.target.checked })} />
+          Generate extra 3D variants when idle
+        </label>
+        <p className="hint">After a minute without queued work, rotate through images awaiting 3D review and generate up to four model versions per image.</p>
       </section>
       <section>
         <h2>Storage</h2>

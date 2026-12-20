@@ -111,6 +111,13 @@ pub fn remove_folder(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn remove_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result.with_context(|| format!("deleting {}", path.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

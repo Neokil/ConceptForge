@@ -10,6 +10,7 @@ use ts_rs::TS;
 
 use super::{ApiResult, AppStateRef};
 use crate::providers::comfyui::ComfyUi;
+use crate::providers::modly::Modly;
 use crate::providers::ollama::Ollama;
 use crate::providers::{ImageProvider, LlmProvider};
 use crate::settings::{self, Connection, Settings};
@@ -33,6 +34,12 @@ pub async fn put(
 pub struct TestRequest {
     pub ollama: Connection,
     pub comfyui: Connection,
+    #[serde(default = "default_modly")]
+    pub modly: Connection,
+}
+
+fn default_modly() -> Connection {
+    settings::defaults().modly.clone()
 }
 
 #[derive(Serialize, TS)]
@@ -40,7 +47,7 @@ pub struct TestRequest {
 pub struct ServiceStatus {
     pub ok: bool,
     pub error: Option<String>,
-    /// Ollama only: installed and currently loaded models.
+    /// Installed models (Ollama and Modly) and currently loaded models (Ollama).
     pub models: Vec<String>,
     pub loaded: Vec<String>,
 }
@@ -50,11 +57,19 @@ pub struct ServiceStatus {
 pub struct TestResult {
     pub ollama: ServiceStatus,
     pub comfyui: ServiceStatus,
+    pub modly: ServiceStatus,
 }
 
 pub async fn test(Json(request): Json<TestRequest>) -> Json<TestResult> {
     let ollama = Ollama::new(&request.ollama);
-    let (models, loaded) = tokio::join!(ollama.list_models(), ollama.loaded_models());
+    let comfy = ComfyUi::new(&request.comfyui);
+    let modly = Modly::new(request.modly.http_url());
+    let (models, loaded, comfy_status, modly_models) = tokio::join!(
+        ollama.list_models(),
+        ollama.loaded_models(),
+        comfy.system_stats(),
+        modly.models()
+    );
     let ollama = match (models, loaded) {
         (Ok(models), Ok(loaded)) => ServiceStatus {
             ok: true,
@@ -69,7 +84,7 @@ pub async fn test(Json(request): Json<TestRequest>) -> Json<TestResult> {
             loaded: vec![],
         },
     };
-    let comfyui = match ComfyUi::new(&request.comfyui).system_stats().await {
+    let comfyui = match comfy_status {
         Ok(_) => ServiceStatus {
             ok: true,
             error: None,
@@ -83,7 +98,25 @@ pub async fn test(Json(request): Json<TestRequest>) -> Json<TestResult> {
             loaded: vec![],
         },
     };
-    Json(TestResult { ollama, comfyui })
+    let modly = match modly_models {
+        Ok(models) => ServiceStatus {
+            ok: true,
+            error: None,
+            models,
+            loaded: vec![],
+        },
+        Err(e) => ServiceStatus {
+            ok: false,
+            error: Some(format!("{e:#}")),
+            models: vec![],
+            loaded: vec![],
+        },
+    };
+    Json(TestResult {
+        ollama,
+        comfyui,
+        modly,
+    })
 }
 
 #[derive(Serialize, TS)]
@@ -98,6 +131,7 @@ pub struct Reachability {
 pub struct ServiceHealth {
     pub ollama: Reachability,
     pub comfyui: Reachability,
+    pub modly: Reachability,
 }
 
 /// Quick reachability check of both services with the saved settings, for the status indicator.
@@ -105,9 +139,17 @@ pub async fn status(State(state): State<AppStateRef>) -> ApiResult<Json<ServiceH
     let settings = settings::load(&state.db).await?;
     let ollama = Ollama::new(&settings.ollama);
     let comfyui = ComfyUi::new(&settings.comfyui);
-    let (ollama, comfyui) =
-        tokio::join!(check(ollama.list_models()), check(comfyui.system_stats()));
-    Ok(Json(ServiceHealth { ollama, comfyui }))
+    let modly = Modly::new(settings.modly.http_url());
+    let (ollama, comfyui, modly) = tokio::join!(
+        check(ollama.list_models()),
+        check(comfyui.system_stats()),
+        check(modly.models())
+    );
+    Ok(Json(ServiceHealth {
+        ollama,
+        comfyui,
+        modly,
+    }))
 }
 
 async fn check<T>(request: impl Future<Output = anyhow::Result<T>>) -> Reachability {

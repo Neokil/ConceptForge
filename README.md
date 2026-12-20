@@ -15,6 +15,7 @@ On the machine that does the AI work (needs a GPU):
   ```
 
 - **[ComfyUI](https://www.comfy.org)** with a text-to-image model, e.g. Flux Klein.
+- **[Modly](https://modly3d.app/)** with a downloaded image-to-3D model. In **Settings**, set its LAN host and port and choose a model ID. By default ConceptForge uses the ComfyUI host from `.env`, port `8766`, and `hunyuan3d-21-lowvram/generate`.
 
 If they run on a different machine than ConceptForge, start them so they listen on the network:
 
@@ -44,9 +45,56 @@ Only allow access from your own machine in the firewall; neither service has aut
    Ancient Observatory,A mysterious ancient observatory powered by clockwork.
    ```
 
-4. Generate, review, select images, give feedback, and iterate or accept.
+   To mix objects and characters in one concept, add the optional `type` and `animations` columns. Blank types default to `object`. A character's `animations` cell contains a JSON array, with a `name` and `prompt` for each clip:
 
-Images and metadata are written to the output directory as `<concept>/<number>_<title>/`.
+   ```csv
+   title,description,type,animations
+   Ancient Observatory,A mysterious ancient observatory powered by clockwork.,object,
+   Scout,A traveller with a green cloak.,character,"[{""name"":""Walk"",""prompt"":""Walk forward at a steady pace.""}]"
+   ```
+
+   Character entries let you edit the required animations and approve one straight-on A-pose reference. See [Character workflow](#character-workflow) for the generation and review steps.
+
+4. Generate, review, select images, give feedback, and iterate or accept. Image batches run one concept at a time in import order, writing its prompts before generating its images.
+5. Accepting an entry's images keeps the selected images and final image metadata and removes earlier image iterations and unselected variants. When every object entry's images are accepted, Modly generates a separate GLB for each selected object image. Existing image-approved concepts enter this stage on startup; their existing files and image history are kept.
+6. ConceptForge uses the selected Modly model for the shape, then runs **Prepare for Game** (longest side scaled to 1 m) and **TRELLIS.2 Texture Mesh** to bake color into the final GLB. **3D model quality** on each entry controls the triangle budget and texture atlas: Low uses 5,000 triangles and 1K, Standard uses 20,000 and 1K, and High uses 50,000 and 2K. Auto uses the longest described dimension (up to 0.5 m is Low; 1.5 m or more is High), estimates from the asset title when dimensions are missing, and falls back to Standard. Install the TRELLIS.2 extension's Texture Mesh weights in Modly. To generate only the shape, turn off **Prepare game assets and bake textures** under the Modly connection in **Settings**.
+   In **3D models**, rotate and zoom the model, switch between revisions, and download a GLB. Turn off textures for a gray preview with sharper directional shadows; the exported GLB is unchanged.
+7. Enter feedback to create a revised reference image with Ollama and ComfyUI before running Modly again, or leave feedback blank to reuse the same reference. If a candidate includes part of the ground, use **Regenerate without ground**. **Settings → Default generation settings** excludes ground from newly generated references by default. Its **Generate extra 3D variants when idle** option rotates through images awaiting review after a minute with no queued work, up to four versions per image.
+8. Compare model versions side by side with synchronized rotate, pan, and zoom. Select one or more versions to approve, or save a comment to come back to later. Approval, regeneration, and saving a comment advance to the next model ready for review. An entry is done when every selected image has at least one approved model. If generation fails, retry the missing models from the entry page.
+
+Images, GLBs and metadata are written to `<output directory>/<concept>/<number>_<title>/`. The bundled workflow uses ComfyUI temporary previews instead of saving a second permanent copy. Modly also keeps its own output in its `ConceptForge` collection.
+
+## Character workflow
+
+### Required nodes and models
+
+| Tool | Install or enable | Used for |
+|---|---|---|
+| **Ollama** | A vision-capable prompt model, `qwen3-vl:4b-instruct` by default | Writes the front-reference prompt and reviews earlier image variants on subsequent iterations. |
+| **ComfyUI** | A current build with `UNETLoader`, `CLIPLoader`, `VAELoader`, `CLIPTextEncode`, `EmptyFlux2LatentImage`, `KSampler`, `VAEDecode`, `PreviewImage`, `LoadImage`, `VAEEncode`, and `ReferenceLatent` | Front images use the bundled Flux Klein graph. Additional angles add `LoadImage`, `VAEEncode`, and `ReferenceLatent` to condition on the approved front image. Install the workflow weights `flux3-image-klein-int8-convrot.safetensors`, `qwen3vl_4b_int8_convrot.safetensors`, and `flux2-vae.safetensors` in the diffusion-model, text-encoder, and VAE directories, respectively. |
+| **Modly — Pixal3D extension** | **Image to 3D** (`pixal3d/generate`) and **Multi-Image to 3D** (`pixal3d/generate-mv`) | Install the weights that Modly lists for both nodes. The multi-image node uses **Declared roles**; install the DA3 weight group as well if your extension version marks it required in Models. |
+| **Modly — UniRig Process Extension** | **Rig Mesh** (`unirig-process-extension/rig-mesh`) and a working UniRig runtime | The companion invokes the installed `processor.py` using UniRig's Python environment. |
+| **Modly — Kimodo SOMA RP extension** | **Animate Rigged Mesh** (`kimodo-soma-rp/animate-rigged-mesh`) and the Kimodo SOMA RP weights | Generates one animated GLB from a rigged GLB and a clip prompt. The text-to-motion preview node does not substitute for this node. |
+
+No manually saved Modly workflows are needed. The object workflow still uses the image-to-3D node selected in **Settings → Modly**, **Prepare for Game** (`prepare_for_game`), and **TRELLIS.2 Texture Mesh** (`trellis2/refine`) when texture baking is enabled.
+
+### Generate and review
+
+1. Approve a front A-pose reference. Choose **Single image** for a direct Pixal3D run, or **Multiple images** to generate and approve up to three additional angles. Angle jobs use Flux Klein with the approved front image as their reference. The multi-image node receives the approved images in consecutive slots with their declared camera roles.
+2. **Generate rig** runs Pixal3D, then UniRig. Inspect the skeleton overlay and rotate a joint to check its effect on the mesh. Approve a rig to unlock animation generation. Switching modes does not delete your front reference, approved angles, or earlier rig versions.
+3. Generate, play, and approve each required animation. Approvals belong to a specific rig and animation prompt. A character is done when its selected rig and every required clip have been approved.
+
+Stock Modly 0.5.2 cannot upload the auxiliary images or run UniRig over HTTP, so run the companion on the Modly host with the same workspace and UniRig interpreter that Modly uses:
+
+```powershell
+$env:CONCEPTFORGE_CHARACTER_TOKEN = '<same secret as on the ConceptForge host, at least 32 characters>'
+python tools/modly_character_companion.py --workspace 'F:\Modly-Models\workspace' `
+  --processor '<UniRig extension>\processor.py' --python '<Python executable used by UniRig>'
+```
+
+By default the companion listens on `127.0.0.1:8767`. For ConceptForge on a different computer, use a tunnel to that port or bind with `--host` to a trusted LAN interface and restrict the port to the ConceptForge host. Set `CONCEPTFORGE_CHARACTER_BRIDGE` to the reachable companion URL and `CONCEPTFORGE_CHARACTER_TOKEN` to the same secret in ConceptForge's `.env`. The token should not go in the source repository.
+
+## Files and configuration
 
 The database and workflow templates live in `~/.local/share/conceptforge/`. To use your own ComfyUI workflow, export it in API format and add it with a mapping file to `workflows/` there (see `docs/product.md` §3.3).
 

@@ -3,11 +3,22 @@ import { api, imageUrl } from "../api";
 import type { GenerationConfig } from "../bindings/GenerationConfig";
 import type { IterationDetails } from "../bindings/IterationDetails";
 import type { Job } from "../bindings/Job";
+import type { ModelQuality } from "../bindings/ModelQuality";
+import type { RequiredAnimation } from "../bindings/RequiredAnimation";
 import type { WorkflowDetails } from "../bindings/WorkflowDetails";
 import { ConfigEditor } from "../components/ConfigEditor";
-import { NextEntryButton } from "../components/NextEntryButton";
+import { CharacterPipeline } from "../components/CharacterPipeline";
+import { NextEntryButton, nextReviewEntry } from "../components/NextEntryButton";
+import { ModelReviewPanel } from "../components/ModelReviewPanel";
 import { ErrorText, JobProgress, StatusBadge, action } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
+
+const qualityLabels: Record<ModelQuality, string> = {
+  auto: "Auto by size",
+  low: "Low",
+  standard: "Standard",
+  high: "High",
+};
 
 export function EntryPage({ id }: { id: number }) {
   const { data, error: loadError, reload } = useLoader(() => api.entry(id), [id]);
@@ -15,9 +26,13 @@ export function EntryPage({ id }: { id: number }) {
   const [workflows, setWorkflows] = useState<WorkflowDetails[]>([]);
   const [llmModels, setLlmModels] = useState<string[]>([]);
   const [config, setConfig] = useState<GenerationConfig | null>(null);
+  const [modelQuality, setModelQuality] = useState<ModelQuality>("auto");
+  const [savingQuality, setSavingQuality] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [feedback, setFeedback] = useState("");
-  const [editing, setEditing] = useState<{ title: string; description: string; folder: string } | null>(null);
+  const [editing, setEditing] = useState<{
+    title: string; description: string; folder: string; animations: RequiredAnimation[];
+  } | null>(null);
   const [showConfig, setShowConfig] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,6 +48,10 @@ export function EntryPage({ id }: { id: number }) {
     setJob(data.job);
     setConfig(data.config);
   }, [data]);
+  const savedQuality = data?.entry.model_quality;
+  useEffect(() => {
+    if (savedQuality) setModelQuality(savedQuality);
+  }, [id, savedQuality]);
   useEffect(() => {
     setSelected(new Set(latest?.images.filter((i) => i.selected).map((i) => i.variant)));
     setFeedback(latest?.review_feedback ?? "");
@@ -40,27 +59,70 @@ export function EntryPage({ id }: { id: number }) {
 
   if (!data || !config) return <ErrorText error={loadError} />;
   const { entry, concept } = data;
+  const character = entry.entry_type === "character";
   const configDirty = JSON.stringify(config) !== JSON.stringify(data.config);
   const inReview = entry.status === "review" && latest?.status === "review";
-  const locked = entry.status === "generating";
+  const generatingExtra = !!job?.idle_model_id && (job.status === "queued" || job.status === "running");
+  const locked = entry.status === "generating" || generatingExtra;
+  const generatingModels = entry.status === "generating" && job?.step === "models";
 
+  const advanceReview = async (modelsOnly = false) => {
+    try {
+      const { entries } = await api.concept(concept.id);
+      if (window.location.hash !== `#/entries/${id}`) return;
+      const { next } = nextReviewEntry(entries, id, modelsOnly);
+      if (next) {
+        window.location.hash = `#/entries/${next.id}`;
+        return;
+      }
+    } catch (error) {
+      reload();
+      throw error;
+    }
+    reload();
+  };
   const saveConfig = async () => {
     if (configDirty) await api.updateEntry(id, { overrides: config });
+  };
+  const saveQuality = async (value: ModelQuality) => {
+    setModelQuality(value);
+    setSavingQuality(true);
+    setError(null);
+    try {
+      await api.setModelQuality(id, value);
+      reload();
+    } catch (error) {
+      setModelQuality(entry.model_quality);
+      setError((error as Error).message);
+    } finally {
+      setSavingQuality(false);
+    }
   };
   const saveReview = async () => {
     if (inReview && latest) await api.saveReview(latest.id, { selected: [...selected], feedback });
   };
+  const saveAndAdvance = action(setError, async () => {
+    await saveReview();
+    await advanceReview();
+  });
   const generate = action(setError, async () => {
     await saveReview();
     await saveConfig();
     await api.generateEntry(id);
-  }, reload);
+    if (inReview) await advanceReview();
+    else reload();
+  });
   const accept = action(setError, async () => {
-    await saveReview();
-    await api.acceptEntry(id);
-  }, reload);
+    if (!latest) return;
+    if (!confirm(`Keep ${selected.size} selected images and delete all other variants and older iterations for this entry?`)) return;
+    await api.acceptEntry(id, { iteration_id: latest.id, review: { selected: [...selected], feedback } });
+    await advanceReview();
+  });
   const saveEdit = action(setError, async () => {
-    await api.updateEntry(id, { title: editing!.title, description: editing!.description, folder_name: editing!.folder });
+    await api.updateEntry(id, {
+      title: editing!.title, description: editing!.description, folder_name: editing!.folder,
+      animations: character ? editing!.animations : undefined,
+    });
     setEditing(null);
   }, reload);
   const remove = action(setError, async () => {
@@ -69,8 +131,8 @@ export function EntryPage({ id }: { id: number }) {
     window.location.hash = `#/concepts/${concept.id}`;
   });
   const toggle = (variant: number) => {
-    const next = new Set(selected);
-    if (next.has(variant)) next.delete(variant);
+    const next = new Set(character ? [] : selected);
+    if (selected.has(variant)) next.delete(variant);
     else next.add(variant);
     setSelected(next);
   };
@@ -101,6 +163,37 @@ export function EntryPage({ id }: { id: number }) {
             <span>Folder name</span>
             <input value={editing.folder} onChange={(e) => setEditing({ ...editing, folder: e.target.value })} />
           </label>
+          {character && (
+            <fieldset className="wide">
+              <legend>Required animations</legend>
+              {editing.animations.map((animation, index) => {
+                const update = (changes: Partial<RequiredAnimation>) => setEditing({
+                  ...editing,
+                  animations: editing.animations.map((item, i) => i === index ? { ...item, ...changes } : item),
+                });
+                return (
+                  <div className="form-grid" key={index}>
+                    <label>
+                      <span>Animation name</span>
+                      <input value={animation.name} onChange={(event) => update({ name: event.target.value })} />
+                    </label>
+                    <label>
+                      <span>Animation prompt</span>
+                      <textarea rows={2} value={animation.prompt} onChange={(event) => update({ prompt: event.target.value })} />
+                    </label>
+                    <div className="wide">
+                      <button onClick={() => setEditing({ ...editing, animations: editing.animations.filter((_, i) => i !== index) })}>
+                        Remove animation {index + 1}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              <button onClick={() => setEditing({ ...editing, animations: [...editing.animations, { name: "", prompt: "" }] })}>
+                Add animation
+              </button>
+            </fieldset>
+          )}
           <div className="row wide">
             <button className="primary" onClick={saveEdit}>
               Save
@@ -116,7 +209,7 @@ export function EntryPage({ id }: { id: number }) {
             </h1>
             <p className="description">{entry.description}</p>
             <p className="hint">
-              Folder: {concept.folder_name}/{entry.folder_name}
+              {character && "Character · "}Folder: {concept.folder_name}/{entry.folder_name}
               {latest && ` · Iteration ${latest.number}`}
             </p>
           </div>
@@ -125,7 +218,7 @@ export function EntryPage({ id }: { id: number }) {
             <button onClick={action(setError, () => api.openFolder(id))}>Open folder</button>
             <button
               disabled={locked}
-              onClick={() => setEditing({ title: entry.title, description: entry.description, folder: entry.folder_name })}
+              onClick={() => setEditing({ title: entry.title, description: entry.description, folder: entry.folder_name, animations: entry.animations })}
             >
               Edit
             </button>
@@ -136,7 +229,31 @@ export function EntryPage({ id }: { id: number }) {
         </div>
       )}
 
+      {character && !editing && (
+        <section>
+          <h2>Required animations</h2>
+          {entry.animations.length > 0
+            ? <ul>{entry.animations.map(({ name, prompt }) => <li key={name}><strong>{name}:</strong> {prompt}</li>)}</ul>
+            : <p className="hint">No animations specified. Use Edit to add them.</p>}
+        </section>
+      )}
+
       <section>
+        {!character && (
+          <div className="row">
+            <label>
+              <span>3D model quality</span>
+              <select value={modelQuality} disabled={savingQuality}
+                onChange={(event) => void saveQuality(event.target.value as ModelQuality)}>
+                <option value="auto">{qualityLabels.auto} ({qualityLabels[data.automatic_model_quality]})</option>
+                <option value="low">Low · 5k triangles, 1K texture</option>
+                <option value="standard">Standard · 20k triangles, 1K texture</option>
+                <option value="high">High · 50k triangles, 2K texture</option>
+              </select>
+            </label>
+            <span className="hint">Applies to new 3D runs when game-asset preparation and texture baking are enabled.</span>
+          </div>
+        )}
         <h2 className="toggle" onClick={() => setShowConfig(!showConfig)}>
           {showConfig ? "▾" : "▸"} Generation settings{" "}
           {Object.keys(data.overrides).length > 0 && <span className="marker overridden">overrides set</span>}
@@ -166,24 +283,27 @@ export function EntryPage({ id }: { id: number }) {
       <section>
         {entry.status === "pending" && (
           <button className="primary" onClick={generate}>
-            Generate
+            {character ? "Generate front reference" : "Generate"}
           </button>
         )}
-        {entry.status === "generating" && <JobProgress job={job} />}
+        {(entry.status === "generating" || generatingExtra) && <JobProgress job={job} />}
         {entry.status === "failed" && (
           <div>
             {job?.status === "cancelled" ? (
-              <p className="hint">Generation cancelled. Images that were already generated are kept.</p>
+              <p className="hint">Generation cancelled. Completed outputs are kept.</p>
             ) : (
-              <p className="error">Generation failed: {latest?.error ?? job?.error}</p>
+              <p className="error">{job?.step === "character" ? "Character generation" : job?.step === "models" ? "3D generation" : job?.step === "finalize" ? "Finalizing approval" : "Image generation"} failed: {job?.error ?? latest?.error}</p>
             )}
-            <button className="primary" onClick={generate}>
-              {job?.status === "cancelled" ? "Continue" : "Retry"}
+            <button className="primary" disabled={savingQuality} onClick={generate}>
+              {job?.status === "cancelled" ? "Continue" : job?.step === "models" ? "Retry 3D models" : "Retry"}
             </button>
           </div>
         )}
-        {entry.status === "accepted" && (
-          <button onClick={action(setError, () => api.reopenEntry(id), reload)}>Reopen</button>
+        {(entry.status === "accepted" || entry.status === "images_accepted" || entry.status === "model_review") && (
+          <button disabled={locked} onClick={action(setError, () => api.reopenEntry(id), reload)}>Reopen image review</button>
+        )}
+        {!character && entry.status === "images_accepted" && (
+          <p className="hint">3D generation starts when the other entries finish image review.</p>
         )}
         {latest && (
           <IterationView
@@ -203,13 +323,30 @@ export function EntryPage({ id }: { id: number }) {
               <button className="primary" onClick={generate}>
                 Next iteration
               </button>
-              <button onClick={accept}>Accept</button>
-              <button onClick={action(setError, saveReview, reload)}>Save review</button>
+              <button disabled={savingQuality || (character && selected.size !== 1)} onClick={accept}>
+                {character ? "Approve front reference" : "Accept selected"}
+              </button>
+              <button onClick={saveAndAdvance}>Save review</button>
               <span className="hint">{selected.size} selected</span>
             </div>
+            <p className="hint">{character
+              ? "Select one straight-on, full-body A-pose image as the reference for the other angles."
+              : "Accepting images for every object starts 3D model generation and review."}</p>
           </div>
         )}
       </section>
+
+      {character && (
+        <CharacterPipeline key={`${entry.id}-${latest?.id ?? ""}`} entryId={entry.id} savedMode={entry.character_model_mode}
+          frontApproved={!inReview && (entry.status === "images_accepted" || entry.status === "accepted" || job?.step === "character")}
+          locked={locked} outputs={data.character_outputs} animations={entry.animations} reload={reload} />
+      )}
+
+      {latest && !inReview && latest.models.length > 0 && (
+        <ModelReviewPanel key={latest.id} iteration={latest} reload={reload}
+          generatingModels={generatingModels} savingQuality={savingQuality} nextEntry={() => advanceReview(true)}
+          canReview={entry.status === "model_review" || generatingModels || (entry.status === "failed" && job?.step === "models")} />
+      )}
 
       {history.length > 0 && (
         <section>

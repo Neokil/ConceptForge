@@ -1,6 +1,7 @@
 //! AI providers. The rest of the application only uses these traits.
 
 pub mod comfyui;
+pub mod modly;
 pub mod ollama;
 
 use std::collections::BTreeMap;
@@ -16,6 +17,8 @@ pub struct PromptContext {
     pub description: String,
     pub previous: Option<PreviousIteration>,
     pub negative_prompt_supported: bool,
+    pub exclude_ground: bool,
+    pub character_front: bool,
 }
 
 pub struct PreviousIteration {

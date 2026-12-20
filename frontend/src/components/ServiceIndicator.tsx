@@ -5,7 +5,7 @@ import type { ServiceHealth } from "../bindings/ServiceHealth";
 
 const POLL_MS = 10_000;
 
-/** Shows whether Ollama and ComfyUI are reachable; checked every 10 seconds and after saving settings. */
+/** Shows provider reachability, checked every 10 seconds and after saving settings. */
 export function ServiceIndicator() {
   const [health, setHealth] = useState<ServiceHealth | null>(null);
 
@@ -16,7 +16,7 @@ export function ServiceIndicator() {
         (h) => active && setHealth(h),
         (e: Error) => {
           const down = { ok: false, error: `ConceptForge server: ${e.message}` };
-          if (active) setHealth({ ollama: down, comfyui: down });
+          if (active) setHealth({ ollama: down, comfyui: down, modly: down });
         },
       );
     check();
@@ -44,6 +44,7 @@ export function ServiceIndicator() {
     <div className="services">
       {dot("Ollama", health?.ollama)}
       {dot("ComfyUI", health?.comfyui)}
+      {dot("Modly", health?.modly)}
     </div>
   );
 }

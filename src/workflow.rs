@@ -93,6 +93,23 @@ pub struct GenerationParams {
     pub models: BTreeMap<String, String>,
 }
 
+pub fn character_angle(reference: &str, params: &GenerationParams) -> Result<Value> {
+    let standard = Workflow {
+        id: "flux-klein/standard".into(),
+        graph: serde_json::from_str(include_str!("../workflows/flux-klein/standard.json"))?,
+        mapping: serde_json::from_str(include_str!(
+            "../workflows/flux-klein/standard.mapping.json"
+        ))?,
+    };
+    let mut graph = standard.build(params)?;
+    graph["10"] = serde_json::json!({"class_type":"LoadImage","inputs":{"image":reference}});
+    graph["11"] =
+        serde_json::json!({"class_type":"VAEEncode","inputs":{"pixels":["10",0],"vae":["3",0]}});
+    graph["12"] = serde_json::json!({"class_type":"ReferenceLatent","inputs":{"conditioning":["4",0],"latent":["11",0]}});
+    graph["7"]["inputs"]["positive"] = serde_json::json!(["12", 0]);
+    Ok(graph)
+}
+
 pub fn list(dir: &Path) -> Result<Vec<Workflow>> {
     let mut result = Vec::new();
     let Ok(folders) = std::fs::read_dir(dir) else {
@@ -289,21 +306,34 @@ impl Workflow {
     }
 }
 
-/// Copies the bundled default workflow into the workflows directory if it does not exist yet.
+/// Installs the bundled workflow and updates the legacy stock output node.
 pub fn install_bundled(dir: &Path) -> Result<()> {
-    if dir.exists() {
-        return Ok(());
-    }
     let target = dir.join("flux-klein");
     std::fs::create_dir_all(&target)?;
-    std::fs::write(
-        target.join("standard.json"),
-        include_str!("../workflows/flux-klein/standard.json"),
-    )?;
-    std::fs::write(
-        target.join("standard.mapping.json"),
-        include_str!("../workflows/flux-klein/standard.mapping.json"),
-    )?;
+    let path = target.join("standard.json");
+    let bundled = include_str!("../workflows/flux-klein/standard.json");
+    if path.exists() {
+        let legacy = serde_json::json!({
+            "class_type": "SaveImage",
+            "inputs": { "filename_prefix": "conceptforge", "images": ["8", 0] }
+        });
+        if let Ok(mut graph) = serde_json::from_slice::<Value>(&std::fs::read(&path)?)
+            && graph.get("9") == Some(&legacy)
+        {
+            let bundled: Value = serde_json::from_str(bundled)?;
+            graph["9"] = bundled["9"].clone();
+            crate::output::write_atomic(&path, &serde_json::to_vec_pretty(&graph)?)?;
+        }
+    } else {
+        std::fs::write(path, bundled)?;
+    }
+    let mapping = target.join("standard.mapping.json");
+    if !mapping.exists() {
+        std::fs::write(
+            mapping,
+            include_str!("../workflows/flux-klein/standard.mapping.json"),
+        )?;
+    }
     Ok(())
 }
 
@@ -329,12 +359,23 @@ mod tests {
             models: BTreeMap::new(),
         };
         let graph = wf.build(&params).unwrap();
+        assert_eq!(graph["9"]["class_type"], "PreviewImage");
         let m = &wf.mapping;
         let ni = m.positive_prompt.first().unwrap();
         assert_eq!(graph[&ni.node]["inputs"][&ni.input], "a castle");
         for ni in &m.width.as_ref().unwrap().0 {
             assert_eq!(graph[&ni.node]["inputs"][&ni.input], 512);
         }
+        let mut legacy = graph;
+        legacy["9"] = serde_json::json!({
+            "class_type": "SaveImage",
+            "inputs": { "filename_prefix": "conceptforge", "images": ["8", 0] }
+        });
+        std::fs::write(dir.join("flux-klein/standard.json"), legacy.to_string()).unwrap();
+        install_bundled(&dir).unwrap();
+        let migrated = load(&dir, "flux-klein/standard").unwrap();
+        assert_eq!(migrated.graph["9"]["class_type"], "PreviewImage");
+        assert_eq!(migrated.graph[&ni.node]["inputs"][&ni.input], "a castle");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

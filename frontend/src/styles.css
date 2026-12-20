@@ -59,9 +59,9 @@ legend { color: var(--muted); padding: 0 0.4rem; }
 .marker.overridden { color: var(--warn); }
 
 .badge { font-size: 0.75rem; padding: 0.1rem 0.5rem; border-radius: 99px; border: 1px solid currentColor; font-weight: normal; }
-.badge-pending { color: var(--muted); }
+.badge-pending, .badge-images_accepted { color: var(--muted); }
 .badge-generating { color: var(--accent); }
-.badge-review { color: var(--warn); }
+.badge-review, .badge-model_review { color: var(--warn); }
 .badge-failed { color: var(--danger); }
 .badge-accepted { color: var(--ok); }
 
@@ -70,11 +70,20 @@ legend { color: var(--muted); padding: 0 0.4rem; }
 .progress-bar { position: absolute; inset: 0 auto 0 0; background: var(--accent); opacity: 0.5; transition: width 0.3s; }
 .progress span { position: relative; padding: 0 0.6rem; font-size: 0.8rem; line-height: 1.4rem; }
 
+.concepts-page > .header-row,
+.concepts-page > .notice { margin-bottom: 1rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }
-.card { display: block; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; color: var(--text); }
+.card { display: block; background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--card-status, var(--border)); border-radius: 10px; padding: 1rem; color: var(--text); }
 .card:hover { border-color: var(--accent); text-decoration: none; }
 .card h3 { margin: 0 0 0.6rem; }
 .card p { color: var(--muted); font-size: 0.85rem; margin: 0.5rem 0 0; }
+.card-accepted { --card-status: var(--ok); }
+.card-review { --card-status: var(--warn); }
+.card-generating { --card-status: var(--accent); }
+.card-failed { --card-status: var(--danger); }
+.card .progress-bar { background: var(--card-status, var(--accent)); }
+.filter-toggle { display: flex; flex-direction: row; align-items: center; gap: 0.4rem; }
+.filter-toggle input { width: auto; }
 
 table.entries { width: 100%; border-collapse: collapse; }
 table.entries th { text-align: left; color: var(--muted); font-weight: normal; font-size: 0.85rem; padding: 0.4rem; }
@@ -90,6 +99,25 @@ td.thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px;
 .gallery img { width: 100%; display: block; aspect-ratio: 1; object-fit: contain; background: #000; }
 .gallery .placeholder { aspect-ratio: 1; display: grid; place-items: center; color: var(--muted); }
 .gallery figcaption { font-size: 0.8rem; color: var(--muted); padding: 0.3rem 0.5rem; }
+.model-gallery { position: relative; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.model-gallery-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.model-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  max-height: 50vh;
+  max-height: 50dvh;
+  background: var(--bg);
+  cursor: grab;
+}
+.model-viewport .placeholder { position: absolute; inset: 0; aspect-ratio: auto; }
+.model-viewport:active { cursor: grabbing; }
+.model-view-controls { margin-top: 0.6rem; }
+.character-angle { text-transform: capitalize; }
+.character-artifact { margin: 0.6rem 0; }
+.character-artifact > img { display: block; width: 100%; margin: 0.6rem 0; }
+.character-preview-controls { margin-bottom: 0.6rem; }
+.model-review .review { margin-top: 0.8rem; }
 .iteration { margin-bottom: 1rem; }
 .prompt { white-space: pre-wrap; background: var(--panel); padding: 0.6rem 0.8rem; border-radius: 6px; }
 .prompt.negative { color: var(--muted); }

@@ -55,6 +55,29 @@ impl ComfyUi {
         self.get_json("/system_stats").await
     }
 
+    pub async fn upload_reference(&self, name: String, bytes: Vec<u8>) -> Result<String> {
+        let form = reqwest::multipart::Form::new()
+            .text("subfolder", "conceptforge")
+            .text("overwrite", "true")
+            .part(
+                "image",
+                reqwest::multipart::Part::bytes(bytes).file_name(name),
+            );
+        let saved: Value = self
+            .client
+            .post(format!("{}/upload/image", self.base))
+            .multipart(form)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let name = saved["name"]
+            .as_str()
+            .context("ComfyUI returned no reference filename")?;
+        Ok(format!("conceptforge/{name}"))
+    }
+
     async fn input_options(&self, class_type: &str, input: &str) -> Result<Vec<String>> {
         let info = self.get_json(&format!("/object_info/{class_type}")).await?;
         let node = &info[class_type]["input"];
@@ -115,23 +138,25 @@ impl ComfyUi {
             .into_iter()
             .flat_map(|outputs| outputs.values())
             .flat_map(|output| output["images"].as_array().into_iter().flatten())
-            .find(|image| image["type"] == "output");
+            .filter(|image| matches!(image["type"].as_str(), Some("output" | "temp")))
+            .min_by_key(|image| image["type"] != "output");
         let Some(image) = image else {
-            bail!("the workflow produced no output image (does it contain a SaveImage node?)");
+            bail!("the workflow produced no image (expected a PreviewImage or SaveImage node)");
         };
-        let bytes = self
+        let response = self
             .client
             .get(format!("{}/view", self.base))
             .query(&[
                 ("filename", image["filename"].as_str().unwrap_or_default()),
                 ("subfolder", image["subfolder"].as_str().unwrap_or_default()),
-                ("type", "output"),
+                ("type", image["type"].as_str().unwrap_or_default()),
             ])
             .send()
-            .await?
-            .error_for_status()?
-            .bytes()
             .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let bytes = response.error_for_status()?.bytes().await?;
         Ok(Some(GeneratedImage {
             bytes: bytes.to_vec(),
         }))

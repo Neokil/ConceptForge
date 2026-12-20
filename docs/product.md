@@ -25,6 +25,8 @@ A local, single-user web application that turns CSV files of game ideas (title +
 2. For each entry, an LLM writes an image prompt and ComfyUI generates N variants.
 3. The user selects promising images, optionally writes feedback, and accepts the entry or requests another iteration.
 4. The next iteration gives the LLM the previous iteration (prompt + images) and the feedback (including which images were selected). The LLM analyses the images and writes a refined text prompt; images are never fed into image generation.
+5. Accepting an entry's images keeps the selected images and final image metadata and removes the remaining images and older image iterations. Once all entries' images are accepted, Modly generates a separate GLB for each selected image.
+6. Review the GLBs in the 3D viewer, compare versions, and approve one or more models per selected image. The viewer can show the original textures or a gray material under a directional light. Regenerating with feedback uses Ollama and ComfyUI to make a revised source image for Modly. With no feedback, Modly uses the same reference again. Existing image approvals and generated models carry forward on upgrade.
 
 The application runs on a Linux laptop. AI inference runs on a separate gaming PC on the local network. All output goes to a configurable directory with a predictable structure.
 
@@ -43,8 +45,8 @@ The application runs on a Linux laptop. AI inference runs on a separate gaming P
 ## 1.4 Principles
 
 1. **Keep it simple.** Build only what this document describes. One binary, one SQLite file, one background worker. No external queue, no containers, no users, no plugin system, no configuration presets. Prefer plain, direct code over abstractions that are not needed yet.
-2. Ollama writes prompts; ComfyUI generates images. Provider code sits behind small traits so the rest of the app does not depend on either.
-3. Generation history is append-only: prompts, feedback, images and metadata of past iterations are never overwritten. Only explicit user actions (edit, rename, delete) change existing data.
+2. Ollama writes prompts, ComfyUI generates images, and Modly generates 3D models. Each service has a dedicated provider client.
+3. Generation history is retained during review. Accepting an entry discards earlier iterations and unselected images.
 4. Configuration = global defaults + persistent per-entry overrides.
 5. All state survives restarts; SQLite is the source of truth.
 6. Hosts, ports and models are configured and discovered at runtime, never hardcoded.
@@ -56,11 +58,11 @@ The application runs on a Linux laptop. AI inference runs on a separate gaming P
 | Machine      | Role                                                                     |
 | ------------ | ------------------------------------------------------------------------ |
 | Linux laptop | Runs the binary: UI, API, orchestration, database, output files.         |
-| Gaming PC    | RTX 3070 (8 GB VRAM). Runs Ollama (port 11434) and ComfyUI (port 8188). |
+| Gaming PC    | RTX 3070 (8 GB VRAM). Runs Ollama (port 11434), ComfyUI (port 8188) and Modly (port 8766). |
 
 The application must remain usable (browsing, editing, deleting) while the gaming PC is offline.
 
-Both AI services must listen on the LAN, restricted by firewall rules to the laptop:
+The AI services must listen on the LAN, restricted by firewall rules to the laptop:
 
 ```bash
 OLLAMA_HOST=0.0.0.0:11434
@@ -89,19 +91,20 @@ One settings screen, persisted in SQLite:
 
 | Group       | Settings                                                                                              |
 | ----------- | ----------------------------------------------------------------------------------------------------- |
-| Connections | Ollama host + port, ComfyUI host + port, "Test & refresh" button, connection status                   |
+| Connections | Ollama, ComfyUI and Modly host + port, Modly model ID, "Test & refresh" button, connection status |
 | AI defaults | Prompt LLM (vision-capable), workflow, model per loader node of that workflow                         |
 | Generation  | Variants (default 4), resolution, steps, guidance, seed mode (random / fixed) |
 | Storage     | Output directory (validated for existence and write permission). Can be changed at any time; existing folders are not moved, so move them yourself to keep the images. |
 
 Generation settings are only shown if the selected workflow supports them (§3.3).
 
-The top bar of the app shows whether Ollama and ComfyUI are reachable (checked every 10 seconds and after saving the settings).
+The top bar of the app shows whether Ollama, ComfyUI and Modly are reachable (checked every 10 seconds and after saving the settings).
 
 Model lists are discovered dynamically:
 
 - **Ollama:** `GET /api/tags` (installed), `GET /api/ps` (loaded).
 - **ComfyUI:** `GET /object_info` provides the valid options for each loader node referenced by the selected workflow.
+- **Modly:** `GET /model/all` lists downloaded image-to-3D models.
 
 ## 3.2 Per-Entry Overrides
 
@@ -142,7 +145,7 @@ workflows/
 
 - Every key except `positive_prompt` is optional. A setting is only used and shown in the UI if the mapping contains it.
 - A key can point to one node input or to a list of node inputs that all receive the same value (e.g. width on both the latent and the scheduler node).
-- The workflow must produce one output image per run (`SaveImage`); the first output image is used.
+- The workflow must produce one output image per run; the first output image is used. The bundled workflow uses `PreviewImage` so ComfyUI only writes a temporary preview.
 - **Negative prompt:** only requested from the LLM and set if `negative_prompt` is mapped.
 - Each key under `models` becomes its own model dropdown; options come from `/object_info` for that node type and input.
 
@@ -172,7 +175,9 @@ workflows/
 | `generating` | A job for the current iteration is queued or running                 |
 | `review`     | Latest iteration complete, waiting for the user                      |
 | `failed`     | Latest job failed or was cancelled; can be retried/continued         |
-| `accepted`   | Finished; skipped by concept-wide generation; can be reopened (→ `review`) |
+| `images_accepted` | Selected images are final; waiting for the concept to finish image review |
+| `model_review` | One or more generated models are awaiting approval |
+| `accepted`   | Image review complete and all required 3D models approved; entries with no selected images can finish without a model |
 
 A concept's progress (counts per status) is derived from its entries.
 
@@ -191,6 +196,7 @@ A concept's progress (counts per status) is derived from its entries.
 
 - Concept folder: sanitized concept name (default). Entry folder: `<entry number, 4 digits>_<sanitized title>` (default). Both renamable (§4.2).
 - Files: `<entry number>_<iteration, 2 digits>_meta.json` and `<entry number>_<iteration>_image-<variant>.<ext>`; the extension is the format returned by ComfyUI. Padding is a minimum width, not a limit. Because numbers restart per concept, file names are only unique within a concept. File names do not change when folders are renamed or titles edited.
+- 3D candidates and their revised source images are stored alongside the selected image, with the model version in the filename.
 - Sanitizing removes characters invalid on Linux/Windows filesystems and path separators, collapses whitespace and limits length.
 - Retries only write missing variants; completed images are never overwritten.
 
@@ -268,6 +274,7 @@ Output (`negative_prompt` only in the schema if the workflow supports it):
 ```
 
 The system prompt instructs the model to keep what the selected images do well, address the feedback, and avoid what made unselected images fail.
+It also asks for a single isolated asset, framed in full from one front three-quarter angle against a plain neutral backdrop, with diffuse lighting and a clear silhouette. For scene descriptions, it chooses a signature structure or compact diorama.
 
 ---
 
@@ -279,11 +286,14 @@ The system prompt instructs the model to keep what the selected images do well, 
 - A queued or running job can be cancelled from the UI. Running requests are aborted and submitted ComfyUI prompts are removed from the queue or interrupted. Finished images are kept; the entry becomes `failed` and *Continue* generates the missing images.
 - Progress (from ComfyUI's `/ws` WebSocket) is pushed to the frontend via Server-Sent Events.
 
-Ollama and ComfyUI share 8 GB VRAM and must never need to be loaded at the same time:
+Ollama, ComfyUI and Modly share 8 GB VRAM:
 
 - Ollama requests use `keep_alive: 0`, so the model is unloaded after each call.
 - Before LLM calls, the worker calls ComfyUI `POST /free` (`unload_models: true`).
-- When generating a whole concept, the worker runs all LLM steps first and then all image generations, to minimise model swaps.
+- The worker drains one concept at a time in import order, running its LLM steps before its image generations to minimise model swaps.
+- Before starting Modly, the worker requests that ComfyUI releases its models. Before returning to image or prompt generation, it requests that Modly unloads its models.
+- Modly run IDs are stored per image so interrupted ConceptForge sessions can resume existing runs. Failed model jobs retry missing GLBs without regenerating the images.
+- If idle variants are enabled, after a minute with no work the worker rotates through images awaiting model review and queues one extra draft at a time, up to four versions per image. Regular queued jobs take priority over extra drafts.
 - Model-loading or out-of-memory errors fail the job with a clear message instead of crashing the worker.
 
 ---
@@ -297,6 +307,7 @@ Ollama and ComfyUI share 8 GB VRAM and must never need to be loaded at the same 
 | `entries`    | id, concept_id, number, title, description, status, folder_name, overrides (JSON), created_at, updated_at |
 | `iterations` | id, entry_id, number, title, description, positive_prompt, negative_prompt, changes_made, review_feedback, configuration (JSON), status, error, created_at, completed_at |
 | `images`     | id, iteration_id, variant, filename, seed, comfyui_prompt_id, status, selected, created_at                     |
+| `model_revisions` | id, image_id, version number, parent candidate, GLB and reference filenames, feedback, prompt, provider run IDs, approval |
 | `jobs`       | id, iteration_id, status, step, progress, error, attempts, created_at, updated_at                              |
 
 Unique: `(concept_id, number)` and `(concept_id, folder_name)` on entries, `(entry_id, number)` on iterations, `(iteration_id, variant)` on images. Deleting cascades. The next iteration's input is read from the previous iteration's `review_feedback` and `selected` images.
@@ -398,6 +409,12 @@ Implementations: `Ollama`, `ComfyUi`, used as concrete types.
 | POST `/api/jobs/{id}/cancel`              | Cancel queued or running job                |
 | GET `/api/events`                         | SSE stream of job progress                  |
 | GET `/api/images/{id}`                    | Serve an image from the output directory    |
+| GET `/api/images/{id}/model`              | Download the selected image's GLB            |
+| GET `/api/models/{id}`                    | Serve a model version for preview or download |
+| GET `/api/models/{id}/reference`          | Serve the model version's revised reference image |
+| POST `/api/models/{id}/regenerate`        | Queue another model version with optional feedback |
+| POST `/api/models/{id}/approve`           | Approve a model version for its selected image |
+| POST `/api/images/{id}/approve-models`    | Approve one or more versions for a selected image |
 
 ---
 

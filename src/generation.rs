@@ -101,21 +101,77 @@ pub fn entry_path(settings: &Settings, concept: &Concept, entry: &Entry) -> Resu
 
 /// Starts the next iteration of an entry, or retries its failed latest iteration.
 pub async fn start(state: &AppState, entry_id: i64) -> Result<()> {
+    start_entry(state, entry_id, None).await
+}
+
+/// Retries a specific job only if it is still the entry's latest failed work.
+pub async fn retry(state: &AppState, entry_id: i64, job_id: i64, status: JobStatus) -> Result<()> {
+    start_entry(state, entry_id, Some((job_id, status))).await
+}
+
+async fn start_entry(
+    state: &AppState,
+    entry_id: i64,
+    retry: Option<(i64, JobStatus)>,
+) -> Result<()> {
     let db = &state.db;
     let settings = settings::load(db).await?;
     settings.output_dir()?;
-    let entry = db::entry(db, entry_id).await?.context("entry not found")?;
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let entry: Entry = sqlx::query_as("SELECT * FROM entries WHERE id = ?")
+        .bind(entry_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .context("entry not found")?;
     match entry.status {
         EntryStatus::Generating => bail!("entry {} is already generating", entry.number),
         EntryStatus::Accepted => bail!("entry {} is accepted; reopen it first", entry.number),
+        EntryStatus::ImagesAccepted => bail!("entry {} has accepted images", entry.number),
+        EntryStatus::ModelReview => bail!("entry {} is waiting for model review", entry.number),
         _ => {}
     }
-    let latest = db::latest_iteration(db, entry_id).await?;
+    let latest = db::latest_iteration(&mut *tx, entry_id).await?;
+    let latest_job = match &latest {
+        Some(iteration)
+            if entry.status == EntryStatus::Failed
+                || iteration.status == IterationStatus::Failed
+                || retry.is_some() =>
+        {
+            db::job_of(&mut *tx, iteration.id).await?
+        }
+        _ => None,
+    };
+    if let Some((id, status)) = retry {
+        let current = latest_job.as_ref().map(|job| (job.id, job.status));
+        if entry.status != EntryStatus::Failed || current != Some((id, status)) {
+            bail!("job {id} is no longer the entry's latest failed job");
+        }
+    }
     let now = db::now();
+    if entry.status == EntryStatus::Failed
+        && let Some(job) = &latest_job
+        && matches!(
+            job.step,
+            JobStep::Finalize | JobStep::Models | JobStep::Character
+        )
+    {
+        state.cancel_requests.lock().unwrap().remove(&job.id);
+        sqlx::query("UPDATE jobs SET status = 'queued', error = NULL, attempts = attempts + 1, updated_at = ? WHERE id = ?")
+            .bind(&now).bind(job.id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE entries SET status = 'generating', updated_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(entry_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        state.emit(entry_id).await;
+        state.wake.notify_one();
+        return Ok(());
+    }
     let iteration_id = match latest {
         Some(iteration) if iteration.status == IterationStatus::Failed => {
             // Retry. If no image exists yet, pick up configuration changes made since.
-            let images_done = db::images_of(db, iteration.id)
+            let images_done = db::images_of(&mut *tx, iteration.id)
                 .await?
                 .iter()
                 .any(|image| image.status == ImageStatus::Done);
@@ -123,31 +179,31 @@ pub async fn start(state: &AppState, entry_id: i64) -> Result<()> {
                 let (config, _) = resolve(state, &settings, &entry)?;
                 sqlx::query("DELETE FROM images WHERE iteration_id = ?")
                     .bind(iteration.id)
-                    .execute(db)
+                    .execute(&mut *tx)
                     .await?;
                 sqlx::query("UPDATE iterations SET configuration = ? WHERE id = ?")
                     .bind(serde_json::to_string(&config)?)
                     .bind(iteration.id)
-                    .execute(db)
+                    .execute(&mut *tx)
                     .await?;
             }
             sqlx::query("UPDATE iterations SET status = ?, error = NULL WHERE id = ?")
                 .bind(IterationStatus::Generating)
                 .bind(iteration.id)
-                .execute(db)
+                .execute(&mut *tx)
                 .await?;
-            // A stale cancel request must not stop the retried job.
-            if let Some(job) = db::job_of(db, iteration.id).await? {
+            if let Some(job) = &latest_job {
+                // A stale cancel request must not stop the retried job.
                 state.cancel_requests.lock().unwrap().remove(&job.id);
+                sqlx::query(
+                    "UPDATE jobs SET status = ?, error = NULL, attempts = attempts + 1, updated_at = ? WHERE id = ?",
+                )
+                .bind(JobStatus::Queued)
+                .bind(&now)
+                .bind(job.id)
+                .execute(&mut *tx)
+                .await?;
             }
-            sqlx::query(
-                "UPDATE jobs SET status = ?, error = NULL, attempts = attempts + 1, updated_at = ? WHERE iteration_id = ?",
-            )
-            .bind(JobStatus::Queued)
-            .bind(&now)
-            .bind(iteration.id)
-            .execute(db)
-            .await?;
             iteration.id
         }
         latest => {
@@ -164,7 +220,7 @@ pub async fn start(state: &AppState, entry_id: i64) -> Result<()> {
             .bind(serde_json::to_string(&config)?)
             .bind(IterationStatus::Generating)
             .bind(&now)
-            .fetch_one(db)
+            .fetch_one(&mut *tx)
             .await?;
             sqlx::query(
                 "INSERT INTO jobs (iteration_id, status, step, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -174,20 +230,31 @@ pub async fn start(state: &AppState, entry_id: i64) -> Result<()> {
             .bind(JobStep::Prompt)
             .bind(&now)
             .bind(&now)
-            .execute(db)
+            .execute(&mut *tx)
             .await?;
             id
         }
     };
-    db::set_entry_status(db, entry_id, EntryStatus::Generating).await?;
-    write_metadata(state, iteration_id).await?;
+    sqlx::query("UPDATE entries SET status = 'generating', updated_at = ? WHERE id = ?")
+        .bind(&now)
+        .bind(entry_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let metadata = write_metadata(state, iteration_id).await;
     state.emit(entry_id).await;
     state.wake.notify_one();
+    if retry.is_none() {
+        metadata?;
+    } else if let Err(error) = metadata {
+        tracing::warn!("could not write metadata for retried iteration {iteration_id}: {error:#}");
+    }
     Ok(())
 }
 
 /// Writes `<entry>_<iteration>_meta.json` from the database state (docs/product.md §4.5).
 pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
+    let _guard = state.metadata_write.lock().await;
     let db = &state.db;
     let settings = settings::load(db).await?;
     let iteration = db::iteration(db, iteration_id)
@@ -200,29 +267,14 @@ pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
         .await?
         .context("concept not found")?;
     let images = db::images_of(db, iteration.id).await?;
-
-    let previous: Option<db::Iteration> =
-        sqlx::query_as("SELECT * FROM iterations WHERE entry_id = ? AND number = ?")
-            .bind(entry.id)
-            .bind(iteration.number - 1)
-            .fetch_optional(db)
-            .await?;
-    let input = match &previous {
-        Some(prev) => {
-            let selected: Vec<String> = db::images_of(db, prev.id)
-                .await?
-                .into_iter()
-                .filter(|image| image.selected)
-                .filter_map(|image| image.filename)
-                .collect();
-            json!({
-                "previous_iteration": prev.number,
-                "selected_images": selected,
-                "feedback": prev.review_feedback,
-            })
-        }
-        None => Value::Null,
+    let models = db::models_of(db, iteration.id).await?;
+    let character_outputs = if entry.entry_type == crate::character::EntryType::Character {
+        crate::character::outputs(db, iteration.id).await?
+    } else {
+        Vec::new()
     };
+
+    let input = iteration_input(db, &iteration).await?;
     let configuration: Value = serde_json::from_str(&iteration.configuration)?;
     let changes_made: Value = serde_json::from_str(&iteration.changes_made)?;
     let selected: Vec<i64> = images
@@ -236,6 +288,8 @@ pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
             "number": entry.number,
             "title": iteration.title,
             "description": iteration.description,
+            "type": entry.entry_type,
+            "animations": entry.animations,
         },
         "iteration": {
             "number": iteration.number,
@@ -256,10 +310,52 @@ pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
             "filename": image.filename,
             "seed": image.seed,
             "status": image.status,
+            "model_review_feedback": image.model_review_feedback,
+            "models": models.iter().filter(|model| model.image_id == image.id).map(|model| json!({
+                "number": model.number,
+                "filename": model.filename,
+                "approved": model.approved,
+                "review_selected": model.review_selected,
+                "feedback": model.feedback,
+                "reference_filename": model.reference_filename,
+                "reference_prompt": model.reference_prompt,
+                "reference_negative_prompt": model.reference_negative_prompt,
+                "modly_model": model.modly_model,
+                "texture_model": model.texture_run_id.as_ref().and(model.filename.as_ref()).map(|_| crate::providers::modly::TEXTURE_MODEL),
+            })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "error": iteration.error,
+        "character_outputs": character_outputs,
     });
     let path = entry_path(&settings, &concept, &entry)?
         .join(output::meta_filename(entry.number, iteration.number));
     output::write_atomic(&path, serde_json::to_string_pretty(&metadata)?.as_bytes())
+}
+
+pub async fn iteration_input(db: &sqlx::SqlitePool, iteration: &db::Iteration) -> Result<Value> {
+    if let Some(input) = &iteration.saved_input {
+        return Ok(serde_json::from_str(input)?);
+    }
+    let previous: Option<db::Iteration> =
+        sqlx::query_as("SELECT * FROM iterations WHERE entry_id = ? AND number = ?")
+            .bind(iteration.entry_id)
+            .bind(iteration.number - 1)
+            .fetch_optional(db)
+            .await?;
+    Ok(match &previous {
+        Some(prev) => {
+            let selected: Vec<String> = db::images_of(db, prev.id)
+                .await?
+                .into_iter()
+                .filter(|image| image.selected)
+                .filter_map(|image| image.filename)
+                .collect();
+            json!({
+                "previous_iteration": prev.number,
+                "selected_images": selected,
+                "feedback": prev.review_feedback,
+            })
+        }
+        None => Value::Null,
+    })
 }

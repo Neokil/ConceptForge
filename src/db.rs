@@ -37,6 +37,8 @@ pub enum EntryStatus {
     Pending,
     Generating,
     Review,
+    ImagesAccepted,
+    ModelReview,
     Failed,
     Accepted,
 }
@@ -80,6 +82,9 @@ pub enum JobStatus {
 pub enum JobStep {
     Prompt,
     Images,
+    Finalize,
+    Models,
+    Character,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, TS)]
@@ -108,6 +113,11 @@ pub struct Entry {
     pub overrides: String,
     pub created_at: String,
     pub updated_at: String,
+    pub model_quality: crate::model_quality::ModelQuality,
+    pub entry_type: crate::character::EntryType,
+    pub character_model_mode: crate::character::CharacterModelMode,
+    #[sqlx(json)]
+    pub animations: Vec<crate::character::RequiredAnimation>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -126,6 +136,7 @@ pub struct Iteration {
     pub error: Option<String>,
     pub created_at: String,
     pub completed_at: Option<String>,
+    pub saved_input: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, TS)]
@@ -142,7 +153,61 @@ pub struct Image {
     pub comfyui_prompt_id: Option<String>,
     pub status: ImageStatus,
     pub selected: bool,
+    pub model_review_feedback: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, TS)]
+#[ts(export)]
+pub struct ModelRevision {
+    pub id: i64,
+    pub image_id: i64,
+    pub number: i64,
+    pub filename: Option<String>,
+    pub approved: bool,
+    pub review_selected: bool,
+    pub feedback: Option<String>,
+    pub reference_filename: Option<String>,
+    pub modly_model: Option<String>,
+    pub model_quality: Option<crate::model_quality::ModelQuality>,
+    pub created_at: String,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub based_on: Option<i64>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub reference_prompt: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub reference_negative_prompt: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub comfyui_prompt_id: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub modly_run_id: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub modly_base_url: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub game_mesh_path: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub texture_run_id: Option<String>,
+    #[sqlx(default)]
+    pub idle: bool,
+}
+
+pub async fn models_of(db: &SqlitePool, iteration_id: i64) -> sqlx::Result<Vec<ModelRevision>> {
+    sqlx::query_as(
+        "SELECT m.*, EXISTS(SELECT 1 FROM jobs WHERE idle_model_id = m.id) AS idle
+         FROM model_revisions m JOIN images i ON i.id = m.image_id
+         WHERE i.iteration_id = ? ORDER BY m.number DESC",
+    )
+    .bind(iteration_id)
+    .fetch_all(db)
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, TS)]
@@ -157,6 +222,20 @@ pub struct Job {
     pub attempts: i64,
     pub created_at: String,
     pub updated_at: String,
+    pub idle_model_id: Option<i64>,
+}
+
+pub async fn idle_models_active<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    entry_id: i64,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM jobs j JOIN iterations i ON i.id = j.iteration_id
+                       WHERE i.entry_id = ? AND j.idle_model_id IS NOT NULL AND j.status IN ('queued', 'running'))",
+    )
+    .bind(entry_id)
+    .fetch_one(db)
+    .await
 }
 
 pub async fn concept(db: &SqlitePool, id: i64) -> sqlx::Result<Option<Concept>> {
@@ -187,21 +266,30 @@ pub async fn iterations_of(db: &SqlitePool, entry_id: i64) -> sqlx::Result<Vec<I
         .await
 }
 
-pub async fn latest_iteration(db: &SqlitePool, entry_id: i64) -> sqlx::Result<Option<Iteration>> {
+pub async fn latest_iteration<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    entry_id: i64,
+) -> sqlx::Result<Option<Iteration>> {
     sqlx::query_as("SELECT * FROM iterations WHERE entry_id = ? ORDER BY number DESC LIMIT 1")
         .bind(entry_id)
         .fetch_optional(db)
         .await
 }
 
-pub async fn images_of(db: &SqlitePool, iteration_id: i64) -> sqlx::Result<Vec<Image>> {
+pub async fn images_of<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    iteration_id: i64,
+) -> sqlx::Result<Vec<Image>> {
     sqlx::query_as("SELECT * FROM images WHERE iteration_id = ? ORDER BY variant")
         .bind(iteration_id)
         .fetch_all(db)
         .await
 }
 
-pub async fn job_of(db: &SqlitePool, iteration_id: i64) -> sqlx::Result<Option<Job>> {
+pub async fn job_of<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    iteration_id: i64,
+) -> sqlx::Result<Option<Job>> {
     sqlx::query_as("SELECT * FROM jobs WHERE iteration_id = ? ORDER BY id DESC LIMIT 1")
         .bind(iteration_id)
         .fetch_optional(db)

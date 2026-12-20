@@ -2,4 +2,4 @@
 import type { Connection } from "./Connection";
 import type { GenerationConfig } from "./GenerationConfig";
 
-export type Settings = { ollama: Connection, comfyui: Connection, defaults: GenerationConfig, output_directory: string | null, };
+export type Settings = { ollama: Connection, comfyui: Connection, modly: Connection, modly_model: string, modly_game_assets: boolean, exclude_ground: boolean, idle_model_variants: boolean, defaults: GenerationConfig, output_directory: string | null, };

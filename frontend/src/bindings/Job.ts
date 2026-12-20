@@ -2,4 +2,4 @@
 import type { JobStatus } from "./JobStatus";
 import type { JobStep } from "./JobStep";
 
-export type Job = { id: number, iteration_id: number, status: JobStatus, step: JobStep, progress: number, error: string | null, attempts: number, created_at: string, updated_at: string, };
+export type Job = { id: number, iteration_id: number, status: JobStatus, step: JobStep, progress: number, error: string | null, attempts: number, created_at: string, updated_at: string, idle_model_id: number | null, };

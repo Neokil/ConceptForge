@@ -1,8 +1,10 @@
 //! HTTP API (docs/product.md §8.4).
 
+mod characters;
 mod concepts;
 mod entries;
 mod events;
+mod models;
 mod settings;
 
 use std::sync::Arc;
@@ -41,13 +43,38 @@ pub fn router(state: AppStateRef) -> Router {
                 .delete(entries::delete),
         )
         .route("/api/entries/{id}/generate", post(entries::generate))
+        .route(
+            "/api/entries/{id}/character-model-mode",
+            put(entries::set_character_model_mode),
+        )
+        .route("/api/entries/{id}/character", post(characters::generate))
+        .route("/api/character-outputs/{id}", get(characters::asset))
+        .route(
+            "/api/character-outputs/{id}/approve",
+            post(characters::approve),
+        )
+        .route(
+            "/api/entries/{id}/model-quality",
+            put(entries::set_model_quality),
+        )
         .route("/api/entries/{id}/accept", post(entries::accept))
         .route("/api/entries/{id}/reopen", post(entries::reopen))
         .route("/api/entries/{id}/open-folder", post(entries::open_folder))
         .route("/api/iterations/{id}/review", put(entries::review))
+        .route("/api/jobs/retry-failed", post(entries::retry_failed_jobs))
         .route("/api/jobs/{id}/retry", post(entries::retry_job))
         .route("/api/jobs/{id}/cancel", post(entries::cancel_job))
         .route("/api/images/{id}", get(entries::image))
+        .route("/api/images/{id}/model", get(entries::model))
+        .route("/api/images/{id}/model-review", put(models::save_review))
+        .route(
+            "/api/images/{id}/approve-models",
+            post(models::approve_many),
+        )
+        .route("/api/models/{id}", get(models::preview))
+        .route("/api/models/{id}/reference", get(models::reference))
+        .route("/api/models/{id}/regenerate", post(models::regenerate))
+        .route("/api/models/{id}/approve", post(models::approve))
         .route("/api/events", get(events::stream))
         .with_state(state)
 }

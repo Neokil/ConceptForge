@@ -2,6 +2,6 @@
 
 export type ServiceStatus = { ok: boolean, error: string | null, 
 /**
- * Ollama only: installed and currently loaded models.
+ * Installed models (Ollama and Modly) and currently loaded models (Ollama).
  */
 models: Array<string>, loaded: Array<string>, };

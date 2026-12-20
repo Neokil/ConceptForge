@@ -17,6 +17,16 @@ const SETTINGS_KEY: &str = "settings";
 pub struct Settings {
     pub ollama: Connection,
     pub comfyui: Connection,
+    #[serde(default = "default_modly")]
+    pub modly: Connection,
+    #[serde(default = "default_modly_model")]
+    pub modly_model: String,
+    #[serde(default = "enabled_by_default")]
+    pub modly_game_assets: bool,
+    #[serde(default = "enabled_by_default")]
+    pub exclude_ground: bool,
+    #[serde(default = "enabled_by_default")]
+    pub idle_model_variants: bool,
     pub defaults: GenerationConfig,
     pub output_directory: Option<String>,
 }
@@ -27,6 +37,19 @@ static DEFAULTS: OnceLock<Settings> = OnceLock::new();
 
 const DEFAULT_PROMPT_LLM: &str = "qwen3-vl:4b-instruct";
 const DEFAULT_WORKFLOW: &str = "flux-klein/standard";
+const DEFAULT_MODLY_MODEL: &str = "hunyuan3d-21-lowvram/generate";
+
+fn default_modly() -> Connection {
+    defaults().modly.clone()
+}
+
+fn default_modly_model() -> String {
+    defaults().modly_model.clone()
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
 
 pub fn defaults_from_env() -> Result<Settings> {
     let text = |name: &str, fallback: &str| {
@@ -57,6 +80,17 @@ pub fn defaults_from_env() -> Result<Settings> {
             host: text("CONCEPTFORGE_COMFYUI_HOST", "localhost"),
             port: port("CONCEPTFORGE_COMFYUI_PORT", 8188)?,
         },
+        modly: Connection {
+            host: text(
+                "CONCEPTFORGE_MODLY_HOST",
+                &text("CONCEPTFORGE_COMFYUI_HOST", "localhost"),
+            ),
+            port: port("CONCEPTFORGE_MODLY_PORT", 8766)?,
+        },
+        modly_model: text("CONCEPTFORGE_MODLY_MODEL", DEFAULT_MODLY_MODEL),
+        modly_game_assets: enabled_by_default(),
+        exclude_ground: enabled_by_default(),
+        idle_model_variants: enabled_by_default(),
         defaults: GenerationConfig {
             prompt_llm: Some(text("CONCEPTFORGE_PROMPT_LLM", DEFAULT_PROMPT_LLM)),
             workflow: Some(text("CONCEPTFORGE_WORKFLOW", DEFAULT_WORKFLOW)),
@@ -182,6 +216,12 @@ pub async fn save(db: &SqlitePool, settings: &Settings) -> Result<()> {
 }
 
 pub fn validate(settings: &Settings) -> Result<()> {
+    if settings.modly.host.trim().is_empty()
+        || settings.modly.port == 0
+        || settings.modly_model.trim().is_empty()
+    {
+        bail!("Modly requires a host, port and image-to-3D model ID");
+    }
     if settings.defaults.variants == 0 {
         bail!("variants must be at least 1");
     }

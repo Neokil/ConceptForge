@@ -1,8 +1,18 @@
 import { useState } from "react";
 import { api } from "../api";
+import type { GenerateResult } from "../bindings/GenerateResult";
 import type { ImportResult } from "../bindings/ImportResult";
+import type { StatusCounts } from "../bindings/StatusCounts";
 import { ErrorText } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
+
+function conceptStatus(counts: StatusCounts) {
+  if (counts.failed > 0) return { style: "failed", label: "Error" };
+  if (counts.generating > 0) return { style: "generating", label: "Running" };
+  if (counts.review + counts.model_review > 0) return { style: "review", label: "Waiting for review" };
+  if (counts.total > 0 && counts.accepted === counts.total) return { style: "accepted", label: "Done" };
+  return { style: "pending", label: "Pending" };
+}
 
 export function ConceptsPage() {
   const { data: concepts, error: loadError, reload } = useLoader(api.concepts, []);
@@ -11,6 +21,25 @@ export function ConceptsPage() {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const [restartResult, setRestartResult] = useState<GenerateResult | null>(null);
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const [hideDone, setHideDone] = useState(() => localStorage.getItem("conceptforge.hideDone") === "true");
+  const visible = concepts?.filter(({ counts }) => !hideDone || conceptStatus(counts).style !== "accepted");
+
+  const restartFailed = async () => {
+    setRestarting(true);
+    setRestartResult(null);
+    setRestartError(null);
+    try {
+      setRestartResult(await api.retryFailedJobs());
+    } catch (error) {
+      setRestartError((error as Error).message);
+    } finally {
+      reload();
+      setRestarting(false);
+    }
+  };
 
   const importCsv = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,25 +58,58 @@ export function ConceptsPage() {
   };
 
   return (
-    <div>
-      <h1>Concepts</h1>
+    <div className="concepts-page">
+      <div className="header-row">
+        <h1>Concepts</h1>
+        <div className="row">
+          <button onClick={restartFailed} disabled={restarting || !concepts?.some(({ counts }) => counts.failed > 0)}>
+            {restarting ? "Restarting failed jobs…" : "Restart all failed jobs"}
+          </button>
+          <label className="filter-toggle">
+            <input type="checkbox" checked={hideDone} onChange={(e) => {
+              setHideDone(e.target.checked);
+              localStorage.setItem("conceptforge.hideDone", String(e.target.checked));
+            }} />
+            Hide done concepts
+          </label>
+        </div>
+      </div>
       <ErrorText error={loadError} />
+      <ErrorText error={restartError} />
+      {restartResult && (
+        <div className="notice" role="status">
+          {restartResult.started > 0
+            ? `Queued ${restartResult.started} failed ${restartResult.started === 1 ? "job" : "jobs"} to retry.`
+            : restartResult.errors.length === 0 ? "No failed jobs to restart." : "No jobs could be restarted."}
+          {restartResult.errors.length > 0 && (
+            <ul className="error">{restartResult.errors.map((error, index) => <li key={index}>{error}</li>)}</ul>
+          )}
+        </div>
+      )}
       {concepts?.length === 0 && <p className="hint">No concepts yet. Import a CSV to start.</p>}
+      {!!concepts?.length && visible?.length === 0 && <p className="hint">All concepts are done and hidden.</p>}
       <div className="cards">
-        {concepts?.map(({ concept, counts }) => (
-          <a key={concept.id} className="card" href={`#/concepts/${concept.id}`}>
-            <h3>{concept.name}</h3>
-            <div className="progress small">
-              <div className="progress-bar" style={{ width: `${(counts.accepted / Math.max(counts.total, 1)) * 100}%` }} />
-            </div>
-            <p>
-              {counts.accepted}/{counts.total} accepted · {counts.review} in review
-              {counts.generating > 0 && ` · ${counts.generating} generating`}
-              {counts.failed > 0 && ` · ${counts.failed} failed`}
-              {counts.pending > 0 && ` · ${counts.pending} pending`}
-            </p>
-          </a>
-        ))}
+        {visible?.map(({ concept, counts }) => {
+          const status = conceptStatus(counts);
+          return (
+            <a key={concept.id} className={`card card-${status.style}`} href={`#/concepts/${concept.id}`}>
+              <h3>{concept.name}</h3>
+              <span className={`badge badge-${status.style}`}>{status.label}</span>
+              <div className="progress small">
+                <div className="progress-bar" style={{ width: `${(counts.accepted / Math.max(counts.total, 1)) * 100}%` }} />
+              </div>
+              <p>
+                {counts.accepted}/{counts.total} done
+                {counts.review > 0 && ` · ${counts.review} in image review`}
+                {counts.images_accepted > 0 && ` · ${counts.images_accepted} with images accepted`}
+                {counts.model_review > 0 && ` · ${counts.model_review} in 3D review`}
+                {counts.generating > 0 && ` · ${counts.generating} generating`}
+                {counts.failed > 0 && ` · ${counts.failed} failed`}
+                {counts.pending > 0 && ` · ${counts.pending} pending`}
+              </p>
+            </a>
+          );
+        })}
       </div>
       <section>
         <h2>Import CSV</h2>
@@ -66,7 +128,7 @@ export function ConceptsPage() {
             Import
           </button>
         </form>
-        <p className="hint">UTF-8 with a header row containing the columns title and description.</p>
+        <p className="hint">UTF-8 CSV with title and description. Optional: type (object or character) and animations (a JSON list of name and prompt pairs).</p>
         <ErrorText error={error} />
         {result && (
           <div className="notice">

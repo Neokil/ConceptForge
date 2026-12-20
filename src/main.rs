@@ -1,7 +1,12 @@
 mod api;
+mod approval;
+mod character;
+mod character_worker;
 mod db;
 mod frontend;
 mod generation;
+mod idle_models;
+mod model_quality;
 mod output;
 mod providers;
 mod settings;
@@ -43,6 +48,7 @@ pub struct AppState {
     pub wake: Notify,
     /// Running jobs the user asked to cancel; the worker stops them.
     pub cancel_requests: Mutex<HashSet<i64>>,
+    pub metadata_write: tokio::sync::Mutex<()>,
 }
 
 /// Pushed to the frontend via Server-Sent Events whenever an entry or its job changes.
@@ -129,6 +135,9 @@ async fn run(cli: Cli, env_file: dotenvy::Result<PathBuf>) -> Result<()> {
     let workflows_dir = data_dir.join("workflows");
     workflow::install_bundled(&workflows_dir)?;
     let db = db::connect(&data_dir.join("conceptforge.db")).await?;
+    let mut tx = db.begin().await?;
+    approval::queue_ready_models(&mut tx, None).await?;
+    tx.commit().await?;
 
     // Create the default output directory so the app works without any setup.
     let current = settings::load(&db).await?;
@@ -147,6 +156,7 @@ async fn run(cli: Cli, env_file: dotenvy::Result<PathBuf>) -> Result<()> {
         events,
         wake: Notify::new(),
         cancel_requests: Mutex::new(HashSet::new()),
+        metadata_write: tokio::sync::Mutex::new(()),
     });
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));

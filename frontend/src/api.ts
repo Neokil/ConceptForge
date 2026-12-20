@@ -1,4 +1,7 @@
 // Thin wrappers around the backend API (docs/product.md §8.4).
+import type { AcceptReview } from "./bindings/AcceptReview";
+import type { ApproveModels } from "./bindings/ApproveModels";
+import type { CharacterModelMode } from "./bindings/CharacterModelMode";
 import type { ConceptDetails } from "./bindings/ConceptDetails";
 import type { ConceptSummary } from "./bindings/ConceptSummary";
 import type { ConceptUpdate } from "./bindings/ConceptUpdate";
@@ -6,8 +9,12 @@ import type { EntryDetails } from "./bindings/EntryDetails";
 import type { EntryUpdate } from "./bindings/EntryUpdate";
 import type { Event } from "./bindings/Event";
 import type { GenerateResult } from "./bindings/GenerateResult";
+import type { GenerateCharacter } from "./bindings/GenerateCharacter";
 import type { ImportResult } from "./bindings/ImportResult";
+import type { ModelReview } from "./bindings/ModelReview";
+import type { ModelQuality } from "./bindings/ModelQuality";
 import type { Review } from "./bindings/Review";
+import type { RegenerateModel } from "./bindings/RegenerateModel";
 import type { ServiceHealth } from "./bindings/ServiceHealth";
 import type { Settings } from "./bindings/Settings";
 import type { TestRequest } from "./bindings/TestRequest";
@@ -53,16 +60,30 @@ export const api = {
 
   entry: (id: number) => request<EntryDetails>("GET", `/entries/${id}`),
   updateEntry: (id: number, update: EntryUpdate) => request<unknown>("PATCH", `/entries/${id}`, update),
+  setCharacterModelMode: (id: number, mode: CharacterModelMode) =>
+    request<null>("PUT", `/entries/${id}/character-model-mode`, mode),
+  generateCharacter: (id: number, input: GenerateCharacter) =>
+    request<null>("POST", `/entries/${id}/character`, input),
+  approveCharacterOutput: (id: number, approved: boolean) =>
+    request<null>("POST", `/character-outputs/${id}/approve`, { approved }),
+  setModelQuality: (id: number, quality: ModelQuality) =>
+    request<null>("PUT", `/entries/${id}/model-quality`, quality),
   deleteEntry: (id: number) => request<null>("DELETE", `/entries/${id}`),
   generateEntry: (id: number) => request<null>("POST", `/entries/${id}/generate`),
-  acceptEntry: (id: number) => request<null>("POST", `/entries/${id}/accept`),
+  acceptEntry: (id: number, review: AcceptReview) => request<null>("POST", `/entries/${id}/accept`, review),
   reopenEntry: (id: number) => request<null>("POST", `/entries/${id}/reopen`),
   openFolder: (id: number) => request<null>("POST", `/entries/${id}/open-folder`),
   cancelJob: (id: number) => request<null>("POST", `/jobs/${id}/cancel`),
+  retryFailedJobs: () => request<GenerateResult>("POST", "/jobs/retry-failed"),
+  approveModels: (imageId: number, review: ApproveModels) => request<null>("POST", `/images/${imageId}/approve-models`, review),
+  saveModelReview: (imageId: number, review: ModelReview) => request<null>("PUT", `/images/${imageId}/model-review`, review),
+  regenerateModel: (id: number, review: RegenerateModel) => request<null>("POST", `/models/${id}/regenerate`, review),
   saveReview: (iterationId: number, review: Review) => request<null>("PUT", `/iterations/${iterationId}/review`, review),
 };
 
 export const imageUrl = (id: number) => `/api/images/${id}`;
+export const modelUrl = (id: number) => `/api/models/${id}`;
+export const characterOutputUrl = (id: number) => `/api/character-outputs/${id}`;
 
 // One shared EventSource for all components.
 type Listener = (event: Event) => void;

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{ApiError, ApiResult, AppStateRef};
-use crate::db::{self, Concept, Entry, EntryStatus, ImageStatus};
+use crate::db::{self, Concept, Entry, EntryStatus, ImageStatus, Job};
 use crate::generation;
 use crate::output;
 use crate::settings;
@@ -18,6 +18,8 @@ pub struct StatusCounts {
     pub pending: i64,
     pub generating: i64,
     pub review: i64,
+    pub images_accepted: i64,
+    pub model_review: i64,
     pub failed: i64,
     pub accepted: i64,
 }
@@ -42,6 +44,8 @@ async fn counts(state: &AppStateRef, concept_id: i64) -> ApiResult<StatusCounts>
             EntryStatus::Pending => &mut counts.pending,
             EntryStatus::Generating => &mut counts.generating,
             EntryStatus::Review => &mut counts.review,
+            EntryStatus::ImagesAccepted => &mut counts.images_accepted,
+            EntryStatus::ModelReview => &mut counts.model_review,
             EntryStatus::Failed => &mut counts.failed,
             EntryStatus::Accepted => &mut counts.accepted,
         } += n;
@@ -51,7 +55,7 @@ async fn counts(state: &AppStateRef, concept_id: i64) -> ApiResult<StatusCounts>
 
 pub async fn list(State(state): State<AppStateRef>) -> ApiResult<Json<Vec<ConceptSummary>>> {
     let concepts: Vec<Concept> =
-        sqlx::query_as("SELECT * FROM concepts ORDER BY created_at DESC, id DESC")
+        sqlx::query_as("SELECT * FROM concepts ORDER BY name COLLATE NOCASE, id")
             .fetch_all(&state.db)
             .await?;
     let mut result = Vec::new();
@@ -82,6 +86,8 @@ pub struct ImportResult {
 struct Row {
     title: String,
     description: String,
+    entry_type: crate::character::EntryType,
+    animations: Vec<crate::character::RequiredAnimation>,
 }
 
 fn parse_csv(bytes: &[u8]) -> Result<(Vec<Row>, Vec<SkippedRow>), ApiError> {
@@ -104,6 +110,8 @@ fn parse_csv(bytes: &[u8]) -> Result<(Vec<Row>, Vec<SkippedRow>), ApiError> {
             "the CSV needs a header row with the columns `title` and `description`",
         ));
     };
+    let type_col = column("type");
+    let animations_col = column("animations");
     let mut rows = Vec::new();
     let mut skipped = Vec::new();
     for record in reader.records() {
@@ -137,7 +145,49 @@ fn parse_csv(bytes: &[u8]) -> Result<(Vec<Row>, Vec<SkippedRow>), ApiError> {
             });
             continue;
         }
-        rows.push(Row { title, description });
+        let value = |col: Option<usize>| {
+            col.and_then(|col| record.get(col))
+                .unwrap_or_default()
+                .trim()
+        };
+        let entry_type = match value(type_col).to_ascii_lowercase().as_str() {
+            "" | "object" => crate::character::EntryType::Object,
+            "character" => crate::character::EntryType::Character,
+            _ => {
+                skipped.push(SkippedRow {
+                    line,
+                    reason: "type must be object or character".into(),
+                });
+                continue;
+            }
+        };
+        let animations = (|| -> anyhow::Result<Vec<crate::character::RequiredAnimation>> {
+            let raw = value(animations_col);
+            if raw.is_empty() {
+                return Ok(Vec::new());
+            }
+            anyhow::ensure!(
+                entry_type == crate::character::EntryType::Character,
+                "animations are only supported on character rows"
+            );
+            let mut animations: Vec<_> = serde_json::from_str(raw).map_err(|error| {
+                anyhow::anyhow!("animations must be a JSON list of names and prompts: {error}")
+            })?;
+            crate::character::validate_animations(&mut animations)?;
+            Ok(animations)
+        })();
+        match animations {
+            Ok(animations) => rows.push(Row {
+                title,
+                description,
+                entry_type,
+                animations,
+            }),
+            Err(error) => skipped.push(SkippedRow {
+                line,
+                reason: error.to_string(),
+            }),
+        }
     }
     Ok((rows, skipped))
 }
@@ -220,8 +270,8 @@ pub async fn import(
         .await?;
         for (number, row, folder) in &entries {
             sqlx::query(
-                "INSERT INTO entries (concept_id, number, title, description, status, folder_name, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO entries (concept_id, number, title, description, status, folder_name, created_at, updated_at, entry_type, animations)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(concept.id)
             .bind(number)
@@ -231,6 +281,8 @@ pub async fn import(
             .bind(folder)
             .bind(&now)
             .bind(&now)
+            .bind(row.entry_type)
+            .bind(sqlx::types::Json(&row.animations))
             .execute(&mut *tx)
             .await?;
         }
@@ -263,6 +315,7 @@ pub struct EntrySummary {
     pub iteration: Option<i64>,
     /// Image to show in lists: first selected, otherwise first generated image of the latest iteration.
     pub thumbnail: Option<i64>,
+    pub job: Option<Job>,
 }
 
 #[derive(Serialize, TS)]
@@ -289,6 +342,7 @@ pub async fn details(
     for entry in entries {
         let latest = db::latest_iteration(&state.db, entry.id).await?;
         let mut thumbnail = None;
+        let mut job = None;
         if let Some(iteration) = &latest {
             let images = db::images_of(&state.db, iteration.id).await?;
             let done = || images.iter().filter(|i| i.status == ImageStatus::Done);
@@ -296,11 +350,15 @@ pub async fn details(
                 .find(|i| i.selected)
                 .or_else(|| done().next())
                 .map(|i| i.id);
+            if entry.status == EntryStatus::Generating {
+                job = db::job_of(&state.db, iteration.id).await?;
+            }
         }
         summaries.push(EntrySummary {
             entry,
             iteration: latest.map(|i| i.number),
             thumbnail,
+            job,
         });
     }
     let counts = counts(&state, id).await?;
@@ -312,13 +370,16 @@ pub async fn details(
 }
 
 async fn any_generating(state: &AppStateRef, concept_id: i64) -> ApiResult<bool> {
-    let n: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM entries WHERE concept_id = ? AND status = ?")
-            .bind(concept_id)
-            .bind(EntryStatus::Generating)
-            .fetch_one(&state.db)
-            .await?;
-    Ok(n > 0)
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM entries e WHERE e.concept_id = ? AND
+         (e.status = 'generating' OR EXISTS (
+              SELECT 1 FROM iterations i JOIN jobs j ON j.iteration_id = i.id
+              WHERE i.entry_id = e.id AND j.idle_model_id IS NOT NULL AND j.status IN ('queued', 'running')
+         )))",
+    )
+    .bind(concept_id)
+    .fetch_one(&state.db)
+    .await?)
 }
 
 #[derive(Deserialize, TS)]
@@ -468,5 +529,21 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].line, 3);
         assert!(parse_csv(b"name,text\na,b\n").is_err());
+    }
+
+    #[test]
+    fn imports_mixed_types_and_named_animation_prompts() {
+        let csv = b"title,description,type,animations\n\
+                    Ring,A gold ring,,\n\
+                    Scout,A traveller,character,\"[{\"\"name\"\":\"\" Walk \"\",\"\"prompt\"\":\"\" Walk forward \"\"}]\"\n\
+                    Broken,A traveller,character,walk\n\
+                    Unknown,Description,other,\n";
+        let (rows, skipped) = parse_csv(csv).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].entry_type, crate::character::EntryType::Object);
+        assert_eq!(rows[1].entry_type, crate::character::EntryType::Character);
+        assert_eq!(rows[1].animations[0].name, "Walk");
+        assert_eq!(rows[1].animations[0].prompt, "Walk forward");
+        assert_eq!(skipped.len(), 2);
     }
 }

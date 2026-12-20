@@ -10,10 +10,19 @@ use super::{LlmProvider, PromptContext, PromptOutput};
 use crate::settings::Connection;
 
 const SYSTEM_PROMPT: &str = "\
-You write prompts for a text-to-image model that creates concept art for video games.
-Write one detailed, self-contained image prompt in English describing subject, setting, \
-composition, style, colors and lighting. Do not refer to previous images or iterations \
-in the prompt itself; the image model only sees the prompt text.
+You write prompts for video game asset reference images used for 3D reconstruction.
+Write one detailed, self-contained image prompt in English describing the asset's shape, \
+materials, colors and style. Choose one coherent asset; for a location or scene, depict its \
+signature structure or a compact diorama as one isolated asset.
+
+Specify one centered, fully visible subject filling most of the frame with a margin on every \
+side, clearly separated from a plain neutral background. Use a readable silhouette, sharp \
+focus, soft even lighting, and minimal shadows or reflections. Avoid cropping, occlusion, \
+unrelated props, scenery, text, reference sheets, collages and extra views. Preserve these \
+constraints in every refinement.
+
+Do not refer to previous images or iterations in the prompt itself; the image model only \
+sees the prompt text.
 
 When you receive images from a previous iteration together with user feedback:
 - Analyse the images. Keep what the selected images do well.
@@ -22,6 +31,25 @@ When you receive images from a previous iteration together with user feedback:
 - List the changes you made compared to the previous prompt in `changes_made`.
 
 Answer only with the requested JSON.";
+
+const OBJECT_VIEW: &str = "\
+Use a single eye-level front three-quarter view to show depth. For a figure, use a \
+neutral standing pose with limbs separated enough to read.";
+
+const CHARACTER_FRONT: &str = "\
+Show one full-body character from straight ahead, at eye level, centered head to toe \
+in a neutral A-pose. Both arms are lowered diagonally outward about 45 degrees from \
+the torso, with straight elbows and relaxed, visible hands. Feet are slightly apart, \
+flat and facing forward. Keep the camera level and use mild perspective. This front \
+image is the canonical reference for later side and rear views. The A-pose and straight \
+front view take precedence over other poses or camera angles in the input.";
+
+const EXCLUDE_GROUND: &str = "\
+For placement-ready assets, isolate the asset itself against a flat background with no \
+ground, flooring, terrain, horizon, staging pedestal, diorama base, or contact or cast \
+shadow. Retain the object's own feet, legs or structural supports. For a scene, show \
+only its freestanding signature structure. Remove ground from the description and \
+prior reference even when they show the asset resting on a surface.";
 
 pub struct Ollama {
     client: reqwest::Client,
@@ -127,10 +155,20 @@ impl LlmProvider for Ollama {
     }
 
     async fn generate_prompt(&self, model: &str, ctx: &PromptContext) -> Result<PromptOutput> {
+        let view = if ctx.character_front {
+            CHARACTER_FRONT
+        } else {
+            OBJECT_VIEW
+        };
+        let mut system_prompt = format!("{SYSTEM_PROMPT}\n\n{view}");
+        if ctx.exclude_ground || ctx.character_front {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(EXCLUDE_GROUND);
+        }
         let body = json!({
             "model": model,
             "messages": [
-                { "role": "system", "content": SYSTEM_PROMPT },
+                { "role": "system", "content": system_prompt },
                 user_message(ctx),
             ],
             "format": output_schema(ctx.negative_prompt_supported),
@@ -162,6 +200,19 @@ impl LlmProvider for Ollama {
         }
         if !ctx.negative_prompt_supported {
             output.negative_prompt = None;
+        }
+        if ctx.character_front {
+            output.positive_prompt.push_str(
+                "\nOne straight-on full-body front view, head to toe in a neutral A-pose, \
+                 centered with a margin around the entire silhouette.",
+            );
+        }
+        if ctx.exclude_ground || ctx.character_front {
+            output.positive_prompt.push_str(
+                "\nThe entire freestanding asset is isolated on a flat, uniform backdrop. \
+                 Empty background extends below its silhouette, without a floor, terrain, \
+                 pedestal, horizon, or cast shadow.",
+            );
         }
         Ok(output)
     }
