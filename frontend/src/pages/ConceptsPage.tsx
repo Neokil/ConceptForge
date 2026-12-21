@@ -6,12 +6,20 @@ import type { StatusCounts } from "../bindings/StatusCounts";
 import { ErrorText } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
 
+const conceptStatuses = {
+  pending: { label: "Pending", description: "Waiting to start or move to the next step." },
+  generating: { label: "Running", description: "Generation is queued or in progress." },
+  review: { label: "Waiting for review", description: "Images or 3D results need review." },
+  accepted: { label: "Done", description: "Every entry is complete." },
+  failed: { label: "Error", description: "At least one entry has a failed job." },
+};
+
 function conceptStatus(counts: StatusCounts) {
-  if (counts.failed > 0) return { style: "failed", label: "Error" };
-  if (counts.generating > 0) return { style: "generating", label: "Running" };
-  if (counts.review + counts.model_review > 0) return { style: "review", label: "Waiting for review" };
-  if (counts.total > 0 && counts.accepted === counts.total) return { style: "accepted", label: "Done" };
-  return { style: "pending", label: "Pending" };
+  if (counts.failed > 0) return "failed";
+  if (counts.generating > 0) return "generating";
+  if (counts.review + counts.model_review > 0) return "review";
+  if (counts.total > 0 && counts.accepted === counts.total) return "accepted";
+  return "pending";
 }
 
 export function ConceptsPage() {
@@ -28,7 +36,7 @@ export function ConceptsPage() {
   const [savingIdleQueue, setSavingIdleQueue] = useState(false);
   const [idleQueueError, setIdleQueueError] = useState<string | null>(null);
   const [hideDone, setHideDone] = useState(() => localStorage.getItem("conceptforge.hideDone") === "true");
-  const visible = concepts?.filter(({ counts }) => !hideDone || conceptStatus(counts).style !== "accepted");
+  const visible = concepts?.filter(({ counts }) => !hideDone || conceptStatus(counts) !== "accepted");
 
   useEffect(() => {
     api.settings().then((settings) => setIdleQueue(settings.idle_model_variants),
@@ -118,9 +126,9 @@ export function ConceptsPage() {
         {visible?.map(({ concept, counts }) => {
           const status = conceptStatus(counts);
           return (
-            <a key={concept.id} className={`card card-${status.style}`} href={`#/concepts/${concept.id}`}>
+            <a key={concept.id} className={`card card-${status}`} href={`#/concepts/${concept.id}`}>
               <h3>{concept.name}</h3>
-              <span className={`badge badge-${status.style}`}>{status.label}</span>
+              <span className={`badge badge-${status}`}>{conceptStatuses[status].label}</span>
               <div className="progress small">
                 <div className="progress-bar" style={{ width: `${(counts.accepted / Math.max(counts.total, 1)) * 100}%` }} />
               </div>
@@ -175,6 +183,17 @@ export function ConceptsPage() {
           </div>
         )}
       </section>
+      <footer className="concept-status-legend" aria-labelledby="concept-status-legend-title">
+        <h2 id="concept-status-legend-title">Status legend</h2>
+        <ul>
+          {Object.entries(conceptStatuses).map(([status, { label, description }]) => (
+            <li key={status}>
+              <span className={`badge badge-${status}`}>{label}</span>
+              <span>{description}</span>
+            </li>
+          ))}
+        </ul>
+      </footer>
     </div>
   );
 }
