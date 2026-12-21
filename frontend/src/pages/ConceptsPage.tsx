@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { GenerateResult } from "../bindings/GenerateResult";
 import type { ImportResult } from "../bindings/ImportResult";
@@ -24,8 +24,28 @@ export function ConceptsPage() {
   const [restarting, setRestarting] = useState(false);
   const [restartResult, setRestartResult] = useState<GenerateResult | null>(null);
   const [restartError, setRestartError] = useState<string | null>(null);
+  const [idleQueue, setIdleQueue] = useState<boolean | null>(null);
+  const [savingIdleQueue, setSavingIdleQueue] = useState(false);
+  const [idleQueueError, setIdleQueueError] = useState<string | null>(null);
   const [hideDone, setHideDone] = useState(() => localStorage.getItem("conceptforge.hideDone") === "true");
   const visible = concepts?.filter(({ counts }) => !hideDone || conceptStatus(counts).style !== "accepted");
+
+  useEffect(() => {
+    api.settings().then((settings) => setIdleQueue(settings.idle_model_variants),
+      (error: Error) => setIdleQueueError(error.message));
+  }, []);
+
+  const toggleIdleQueue = async (enabled: boolean) => {
+    setSavingIdleQueue(true);
+    setIdleQueueError(null);
+    try {
+      setIdleQueue(await api.setIdleModelVariants(enabled));
+    } catch (error) {
+      setIdleQueueError((error as Error).message);
+    } finally {
+      setSavingIdleQueue(false);
+    }
+  };
 
   const restartFailed = async () => {
     setRestarting(true);
@@ -65,6 +85,11 @@ export function ConceptsPage() {
           <button onClick={restartFailed} disabled={restarting || !concepts?.some(({ counts }) => counts.failed > 0)}>
             {restarting ? "Restarting failed jobs…" : "Restart all failed jobs"}
           </button>
+          <label className="filter-toggle" title="Queue extra 3D variants when no other jobs are waiting">
+            <input type="checkbox" checked={idleQueue ?? false} disabled={idleQueue === null || savingIdleQueue}
+              onChange={(event) => void toggleIdleQueue(event.target.checked)} />
+            Idle model queue
+          </label>
           <label className="filter-toggle">
             <input type="checkbox" checked={hideDone} onChange={(e) => {
               setHideDone(e.target.checked);
@@ -76,6 +101,7 @@ export function ConceptsPage() {
       </div>
       <ErrorText error={loadError} />
       <ErrorText error={restartError} />
+      <ErrorText error={idleQueueError} />
       {restartResult && (
         <div className="notice" role="status">
           {restartResult.started > 0

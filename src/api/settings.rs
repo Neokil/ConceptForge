@@ -29,6 +29,15 @@ pub async fn put(
     Ok(Json(new))
 }
 
+pub async fn set_idle_model_variants(
+    State(state): State<AppStateRef>,
+    Json(enabled): Json<bool>,
+) -> ApiResult<Json<bool>> {
+    settings::set_idle_model_variants(&state.db, enabled).await?;
+    state.wake.notify_one();
+    Ok(Json(enabled))
+}
+
 #[derive(Deserialize, TS)]
 #[ts(export)]
 pub struct TestRequest {

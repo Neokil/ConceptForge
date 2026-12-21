@@ -25,7 +25,7 @@ pub struct Settings {
     pub modly_game_assets: bool,
     #[serde(default = "enabled_by_default")]
     pub exclude_ground: bool,
-    #[serde(default = "enabled_by_default")]
+    #[serde(default)]
     pub idle_model_variants: bool,
     pub defaults: GenerationConfig,
     pub output_directory: Option<String>,
@@ -90,7 +90,7 @@ pub fn defaults_from_env() -> Result<Settings> {
         modly_model: text("CONCEPTFORGE_MODLY_MODEL", DEFAULT_MODLY_MODEL),
         modly_game_assets: enabled_by_default(),
         exclude_ground: enabled_by_default(),
-        idle_model_variants: enabled_by_default(),
+        idle_model_variants: false,
         defaults: GenerationConfig {
             prompt_llm: Some(text("CONCEPTFORGE_PROMPT_LLM", DEFAULT_PROMPT_LLM)),
             workflow: Some(text("CONCEPTFORGE_WORKFLOW", DEFAULT_WORKFLOW)),
@@ -212,6 +212,21 @@ pub async fn save(db: &SqlitePool, settings: &Settings) -> Result<()> {
         .bind(serde_json::to_string(settings)?)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+pub async fn set_idle_model_variants(db: &SqlitePool, enabled: bool) -> Result<()> {
+    let mut initial = defaults().clone();
+    initial.idle_model_variants = enabled;
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = json_set(settings.value, '$.idle_model_variants', json(?))",
+    )
+    .bind(SETTINGS_KEY)
+    .bind(serde_json::to_string(&initial)?)
+    .bind(if enabled { "true" } else { "false" })
+    .execute(db)
+    .await?;
     Ok(())
 }
 

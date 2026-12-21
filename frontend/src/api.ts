@@ -41,6 +41,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const api = {
   settings: () => request<Settings>("GET", "/settings"),
   saveSettings: (settings: Settings) => request<Settings>("PUT", "/settings", settings),
+  setIdleModelVariants: (enabled: boolean) => request<boolean>("PUT", "/settings/idle-model-variants", enabled),
   status: () => request<ServiceHealth>("GET", "/status"),
   testConnections: (connections: TestRequest) => request<TestResult>("POST", "/settings/test", connections),
   ollamaModels: () => request<string[]>("GET", "/providers/ollama/models"),

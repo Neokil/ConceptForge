@@ -24,6 +24,10 @@ pub type ApiResult<T> = Result<T, ApiError>;
 pub fn router(state: AppStateRef) -> Router {
     Router::new()
         .route("/api/settings", get(settings::get).put(settings::put))
+        .route(
+            "/api/settings/idle-model-variants",
+            put(settings::set_idle_model_variants),
+        )
         .route("/api/settings/test", post(settings::test))
         .route("/api/status", get(settings::status))
         .route("/api/providers/ollama/models", get(settings::ollama_models))
