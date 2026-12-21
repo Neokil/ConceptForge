@@ -80,7 +80,7 @@ No manually saved Modly workflows are needed. The object workflow still uses the
 
 ### Generate and review
 
-1. Approve a front A-pose reference. Choose **Single image** for a direct Pixal3D run, or **Multiple images** to generate and approve up to three additional angles. Angle jobs use Flux Klein with the approved front image as their reference. The multi-image node receives the approved images in consecutive slots with their declared camera roles.
+1. Importing a character automatically queues its first front A-pose reference generation. After approving one front image, use the default **Single image** mode for a direct Pixal3D run or switch to **Multiple images** to generate and approve up to three additional angles. Angle jobs use Flux Klein with the approved front image as their reference. The multi-image node receives the approved images in consecutive slots with their declared camera roles.
 2. **Generate rig** runs Pixal3D, then UniRig. Inspect the skeleton overlay and rotate a joint to check its effect on the mesh. Approve a rig to unlock animation generation. Switching modes does not delete your front reference, approved angles, or earlier rig versions.
 3. Generate, play, and approve each required animation. Approvals belong to a specific rig and animation prompt. A character is done when its selected rig and every required clip have been approved.
 

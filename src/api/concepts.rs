@@ -270,8 +270,8 @@ pub async fn import(
         .await?;
         for (number, row, folder) in &entries {
             sqlx::query(
-                "INSERT INTO entries (concept_id, number, title, description, status, folder_name, created_at, updated_at, entry_type, animations)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO entries (concept_id, number, title, description, status, folder_name, created_at, updated_at, entry_type, animations, character_model_mode)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(concept.id)
             .bind(number)
@@ -283,6 +283,10 @@ pub async fn import(
             .bind(&now)
             .bind(row.entry_type)
             .bind(sqlx::types::Json(&row.animations))
+            .bind(match row.entry_type {
+                crate::character::EntryType::Character => crate::character::CharacterModelMode::SingleImage,
+                crate::character::EntryType::Object => crate::character::CharacterModelMode::MultiImage,
+            })
             .execute(&mut *tx)
             .await?;
         }
