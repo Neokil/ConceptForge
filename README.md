@@ -84,17 +84,22 @@ No manually saved Modly workflows are needed. The object workflow still uses the
 2. **Generate rig** runs Pixal3D, then UniRig. Inspect the skeleton overlay and rotate a joint to check its effect on the mesh. Approve a rig to unlock animation generation. Switching modes does not delete your front reference, approved angles, or earlier rig versions.
 3. Generate, play, and approve each required animation. Approvals belong to a specific rig and animation prompt. A character is done when its selected rig and every required clip have been approved.
 
-Stock Modly 0.5.2 cannot upload the auxiliary images or run UniRig over HTTP, so run the companion on the Modly host with the same workspace and UniRig interpreter that Modly uses. On Windows, double-click `tools/start-modly-companion-windows.bat` or create a shortcut to it. Enter the Modly host's LAN IP when ConceptForge runs on another machine; the IP can also be the first shortcut argument. The launcher prompts for missing paths and for the shared token without echoing it. To skip prompts, set the Windows user environment variables `CONCEPTFORGE_CHARACTER_HOST`, `CONCEPTFORGE_MODLY_WORKSPACE`, `CONCEPTFORGE_UNIRIG_DIR`, and `CONCEPTFORGE_CHARACTER_TOKEN`. Set `CONCEPTFORGE_UNIRIG_PYTHON` if Modly uses a Python executable outside the extension's `venv\Scripts` folder.
+Stock Modly 0.5.2 cannot upload the auxiliary images or run UniRig over HTTP, so run the companion on the Modly host with the same workspace and UniRig interpreter that Modly uses. On Windows, double-click `tools/start-modly-companion-windows.bat` or create a shortcut to it. Supply the UniRig extension folder as the first argument, the Modly workspace as the second, and the Python executable as the third if it is outside UniRig's `venv\Scripts` folder:
+
+```text
+"F:\Repos\ConceptForge\tools\start-modly-companion-windows.bat" "F:\path\to\unirig-process-extension" "F:\Modly-Models\workspace"
+```
+
+The launcher prompts for missing paths it cannot infer. You can also set `CONCEPTFORGE_UNIRIG_DIR`, `CONCEPTFORGE_MODLY_WORKSPACE`, and `CONCEPTFORGE_UNIRIG_PYTHON` as Windows user environment variables.
 
 To start the companion directly from PowerShell instead:
 
 ```powershell
-$env:CONCEPTFORGE_CHARACTER_TOKEN = '<same secret as on the ConceptForge host, at least 32 characters>'
 python tools/modly_character_companion.py --workspace 'F:\Modly-Models\workspace' `
   --processor '<UniRig extension>\processor.py' --python '<Python executable used by UniRig>'
 ```
 
-By default the companion listens on `127.0.0.1:8767`. For ConceptForge on a different computer, use a tunnel to that port or bind with `--host` to a trusted LAN interface and restrict the port to the ConceptForge host. Set `CONCEPTFORGE_CHARACTER_BRIDGE` to the reachable companion URL and `CONCEPTFORGE_CHARACTER_TOKEN` to the same secret in ConceptForge's `.env`. The token should not go in the source repository.
+The companion listens on `0.0.0.0:8767` by default, so no bind address is needed. Restrict access to this port to the ConceptForge host in the Modly machine's firewall. Set `CONCEPTFORGE_CHARACTER_BRIDGE` to the Modly host's reachable URL in ConceptForge's `.env` (for example, `http://10.30.0.24:8767`). No token is needed on a trusted LAN. To enable authentication, set the same `CONCEPTFORGE_CHARACTER_TOKEN` (at least 32 characters) in both environments.
 
 ## Files and configuration
 

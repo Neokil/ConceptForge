@@ -1,9 +1,9 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 
-if not "%~1"=="" set "CONCEPTFORGE_CHARACTER_HOST=%~1"
-if not defined CONCEPTFORGE_CHARACTER_HOST set /p "CONCEPTFORGE_CHARACTER_HOST=Modly LAN IP to listen on [127.0.0.1]: "
-if not defined CONCEPTFORGE_CHARACTER_HOST set "CONCEPTFORGE_CHARACTER_HOST=127.0.0.1"
+if not "%~1"=="" set "CONCEPTFORGE_UNIRIG_DIR=%~1"
+if not "%~2"=="" set "CONCEPTFORGE_MODLY_WORKSPACE=%~2"
+if not "%~3"=="" set "CONCEPTFORGE_UNIRIG_PYTHON=%~3"
 if not defined CONCEPTFORGE_CHARACTER_PORT set "CONCEPTFORGE_CHARACTER_PORT=8767"
 
 if not defined CONCEPTFORGE_MODLY_WORKSPACE if exist "F:\Modly-Models\workspace\." set "CONCEPTFORGE_MODLY_WORKSPACE=F:\Modly-Models\workspace"
@@ -23,8 +23,11 @@ if not defined CONCEPTFORGE_UNIRIG_PYTHON goto missing_python
 set "CONCEPTFORGE_UNIRIG_PYTHON=%CONCEPTFORGE_UNIRIG_PYTHON:"=%"
 if not exist "%CONCEPTFORGE_UNIRIG_PYTHON%" goto missing_python
 
-set "CONCEPTFORGE_COMPANION_SCRIPT=%~dp0modly_character_companion.py"
-powershell.exe -NoLogo -NoProfile -Command "if (-not $env:CONCEPTFORGE_CHARACTER_TOKEN) { $secret = Read-Host 'Paste CONCEPTFORGE_CHARACTER_TOKEN from your ConceptForge .env' -AsSecureString; $env:CONCEPTFORGE_CHARACTER_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password }; & $env:CONCEPTFORGE_UNIRIG_PYTHON $env:CONCEPTFORGE_COMPANION_SCRIPT --workspace $env:CONCEPTFORGE_MODLY_WORKSPACE --processor (Join-Path $env:CONCEPTFORGE_UNIRIG_DIR 'processor.py') --python $env:CONCEPTFORGE_UNIRIG_PYTHON --host $env:CONCEPTFORGE_CHARACTER_HOST --port $env:CONCEPTFORGE_CHARACTER_PORT; exit $LASTEXITCODE"
+"%CONCEPTFORGE_UNIRIG_PYTHON%" "%~dp0modly_character_companion.py" ^
+  --workspace "%CONCEPTFORGE_MODLY_WORKSPACE%" ^
+  --processor "%CONCEPTFORGE_UNIRIG_DIR%\processor.py" ^
+  --python "%CONCEPTFORGE_UNIRIG_PYTHON%" ^
+  --port "%CONCEPTFORGE_CHARACTER_PORT%"
 set "COMPANION_EXIT_CODE=%ERRORLEVEL%"
 pause
 exit /b %COMPANION_EXIT_CODE%

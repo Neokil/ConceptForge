@@ -33,10 +33,13 @@ pub fn bridge_config() -> Result<(reqwest::Url, String)> {
     );
     let path = format!("{}/", url.path().trim_end_matches('/'));
     url.set_path(&path);
-    let token = std::env::var("CONCEPTFORGE_CHARACTER_TOKEN")
-        .context("set CONCEPTFORGE_CHARACTER_TOKEN")?;
+    let token = match std::env::var("CONCEPTFORGE_CHARACTER_TOKEN") {
+        Ok(token) => token,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        Err(error) => return Err(error).context("reading CONCEPTFORGE_CHARACTER_TOKEN"),
+    };
     ensure!(
-        token.len() >= 32,
+        token.is_empty() || token.len() >= 32,
         "the character companion token must be at least 32 characters"
     );
     Ok((url, token))
@@ -452,28 +455,30 @@ pub async fn cancel(state: &AppState, job: &Job) -> Result<()> {
 struct Bridge {
     client: reqwest::Client,
     base: reqwest::Url,
-    token: String,
 }
 
 impl Bridge {
     fn new() -> Result<Self> {
         let (base, token) = bridge_config()?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        if !token.is_empty() {
+            let mut auth = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                .context("invalid character companion token")?;
+            auth.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, auth);
+        }
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::none())
+            .default_headers(headers)
             .build()?;
-        Ok(Self {
-            client,
-            base,
-            token,
-        })
+        Ok(Self { client, base })
     }
 
     async fn check_ready(&self) -> Result<()> {
         self.client
             .get(self.base.join("health")?)
-            .bearer_auth(&self.token)
             .send()
             .await
             .context("connecting to the Modly character companion")?
@@ -486,7 +491,6 @@ impl Bridge {
         let value: Value = self
             .client
             .put(self.base.join(route)?)
-            .bearer_auth(&self.token)
             .body(bytes)
             .send()
             .await?
@@ -521,13 +525,7 @@ impl Bridge {
             };
             // Keep the worker occupied while the companion uses the GPU, even
             // if this local request was cancelled. The rig can be reused on retry.
-            let status: Value = request
-                .bearer_auth(&self.token)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let status: Value = request.send().await?.error_for_status()?.json().await?;
             match status["status"].as_str() {
                 Some("done") => {
                     return Ok(status["path"]

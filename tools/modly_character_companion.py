@@ -117,7 +117,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def authorized(self):
-        expected = ("Bearer " + self.server.companion.token).encode()
+        token = self.server.companion.token
+        if not token:
+            return True
+        expected = ("Bearer " + token).encode()
         provided = self.headers.get("Authorization", "").encode()
         if hmac.compare_digest(expected, provided):
             return True
@@ -189,18 +192,17 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True, help="Modly's workspace directory")
     parser.add_argument("--processor", type=Path, required=True, help="UniRig extension's processor.py")
     parser.add_argument("--python", type=Path, required=True, help="Python executable used to run the UniRig processor")
-    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8767)
     args = parser.parse_args()
     token = os.environ.get("CONCEPTFORGE_CHARACTER_TOKEN", "")
-    if len(token) < 32:
-        parser.error("set CONCEPTFORGE_CHARACTER_TOKEN to a secret of at least 32 characters")
+    if token and len(token) < 32:
+        parser.error("CONCEPTFORGE_CHARACTER_TOKEN must be at least 32 characters when set")
     workspace, python, processor = (value.expanduser().absolute() for value in (args.workspace, args.python, args.processor))
     if not workspace.is_dir() or not python.is_file() or not processor.is_file():
         parser.error("workspace, Python and the UniRig processor must exist")
-    with ThreadingHTTPServer((args.host, args.port), Handler) as server:
+    with ThreadingHTTPServer(("0.0.0.0", args.port), Handler) as server:
         server.companion = Companion(workspace.resolve(), python, processor, token)
-        print(f"ConceptForge character companion listening on {args.host}:{args.port}", flush=True)
+        print(f"ConceptForge character companion listening on 0.0.0.0:{args.port}", flush=True)
         server.serve_forever()
 
 
