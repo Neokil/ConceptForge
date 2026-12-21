@@ -27,7 +27,7 @@ export function ModelReviewPanel({
     const approved = completed.some((model) => model.approved);
     const latestRegular = revisions.find((model) => !model.idle);
     return {
-      image, completed, approved,
+      image, completed, approved, idle: !!latestRegular?.filename,
       ready: canReview && !approved && !image.models_discarded && (!generatingModels || !!latestRegular?.filename),
     };
   });
@@ -86,7 +86,7 @@ export function ModelReviewPanel({
       )}
       <ErrorText error={viewerError} />
       <div className="gallery model-gallery model-variants" ref={gallery}>
-        {groups.map(({ image, completed, approved, ready }) => (
+        {groups.map(({ image, completed, approved, ready, idle }) => (
           <div className="card" id={`model-variant-${image.id}`} key={image.id}>
             <h3>Image {image.variant}</h3>
             <div className="row">
@@ -96,7 +96,7 @@ export function ModelReviewPanel({
             </div>
             {!image.models_discarded && (
               <ModelReviewGroup image={image} models={completed} comparison={comparison} reportTexture={reportTexture}
-                canReview={ready} canRegenerate={!generatingModels} savingQuality={savingQuality} advance={() => advance(image)} />
+                canReview={ready} canRegenerate={idle} savingQuality={savingQuality} advance={() => advance(image)} />
             )}
           </div>
         ))}

@@ -96,34 +96,19 @@ pub async fn generate(
             )
         }
     };
-    let now = db::now();
-    let job_id: i64 = sqlx::query_scalar(
-        "INSERT INTO jobs (iteration_id,status,step,created_at,updated_at)
-         VALUES (?,'queued','character',?,?) RETURNING id",
+    character::enqueue(
+        &mut tx,
+        id,
+        it.id,
+        character::NewOutput {
+            kind,
+            name,
+            prompt,
+            mode,
+            rig_id,
+        },
     )
-    .bind(it.id)
-    .bind(&now)
-    .bind(&now)
-    .fetch_one(&mut *tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO character_outputs (job_id,kind,name,prompt,mode,rig_id,run_key)
-         VALUES (?,?,?,?,?,?,?)",
-    )
-    .bind(job_id)
-    .bind(kind)
-    .bind(name)
-    .bind(prompt)
-    .bind(mode)
-    .bind(rig_id)
-    .bind(uuid::Uuid::new_v4().simple().to_string())
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("UPDATE entries SET status='generating',updated_at=? WHERE id=?")
-        .bind(&now)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
     tx.commit().await?;
     state.emit(id).await;
     state.wake.notify_one();
@@ -193,17 +178,22 @@ pub async fn approve(
             candidate.approved = approved;
         }
     }
-    let status = character::review_status(&entry, &outputs);
+    let queued = request.approved
+        && output.kind == CharacterOutputKind::Rig
+        && character::enqueue_next_animation(&mut tx, &entry, it.id, &outputs).await?;
     // Keep an unrelated failed attempt available for retry until a new job is queued.
-    if entry.status != EntryStatus::Failed {
+    if !queued && entry.status != EntryStatus::Failed {
         sqlx::query("UPDATE entries SET status=?,updated_at=? WHERE id=?")
-            .bind(status)
+            .bind(character::review_status(&entry, &outputs))
             .bind(db::now())
             .bind(entry_id)
             .execute(&mut *tx)
             .await?;
     }
     tx.commit().await?;
+    if queued {
+        state.wake.notify_one();
+    }
     state.emit(entry_id).await;
     if let Err(error) = crate::generation::write_metadata(&state, iteration_id).await {
         tracing::warn!("could not write character approval metadata: {error:#}");

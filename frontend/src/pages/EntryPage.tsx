@@ -281,6 +281,12 @@ export function EntryPage({ id }: { id: number }) {
 
       <ErrorText error={error} />
 
+      {character && (
+        <CharacterPipeline key={`${entry.id}-${latest?.id ?? ""}`} entryId={entry.id} savedMode={entry.character_model_mode}
+          frontApproved={!inReview && (entry.status === "images_accepted" || entry.status === "accepted" || job?.step === "character")}
+          locked={locked} outputs={data.character_outputs} animations={entry.animations} reload={reload} />
+      )}
+
       <section>
         {entry.status === "pending" && (
           <button className="primary" onClick={generate}>
@@ -336,12 +342,6 @@ export function EntryPage({ id }: { id: number }) {
           </div>
         )}
       </section>
-
-      {character && (
-        <CharacterPipeline key={`${entry.id}-${latest?.id ?? ""}`} entryId={entry.id} savedMode={entry.character_model_mode}
-          frontApproved={!inReview && (entry.status === "images_accepted" || entry.status === "accepted" || job?.step === "character")}
-          locked={locked} outputs={data.character_outputs} animations={entry.animations} reload={reload} />
-      )}
 
       {!character && latest && !inReview && (canReviewModels || latest.models.length > 0 || latest.images.some((image) => image.models_discarded)) && (
         <ModelReviewPanel key={latest.id} iteration={latest} reload={reload}

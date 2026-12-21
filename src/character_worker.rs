@@ -128,7 +128,12 @@ pub async fn process(
                 let geometry = if let Some(path) = &output.mesh_path {
                     path.clone()
                 } else {
-                    let mut params = json!({"remesh":"none","resolution":1024,"low_vram":"low_vram","texture_size":2048});
+                    let mut params = json!({
+                        "remesh": "none",
+                        "resolution": 1536,
+                        "low_vram": "low_vram",
+                        "texture_size": 2048,
+                    });
                     let model = if output.mode == Some(CharacterModelMode::MultiImage) {
                         let mut paths = Vec::new();
                         for angle in [
@@ -268,6 +273,9 @@ pub async fn process(
         .bind(job.id)
         .execute(&mut *tx)
         .await?;
+    if output.kind == CharacterOutputKind::Animation {
+        character::enqueue_next_animation(&mut tx, &entry, iteration.id, &outputs).await?;
+    }
     tx.commit().await?;
     state.emit(entry.id).await;
     if let Err(error) = generation::write_metadata(state, iteration.id).await {

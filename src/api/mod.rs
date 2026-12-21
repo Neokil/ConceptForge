@@ -6,11 +6,13 @@ mod entries;
 mod events;
 mod models;
 mod settings;
+mod textures;
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -53,6 +55,18 @@ pub fn router(state: AppStateRef) -> Router {
         )
         .route("/api/entries/{id}/character", post(characters::generate))
         .route("/api/character-outputs/{id}", get(characters::asset))
+        .route(
+            "/api/character-outputs/{id}/texture-refine",
+            post(textures::refine).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/api/character-outputs/{id}/texture-upscale",
+            post(textures::upscale).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/api/character-outputs/{id}/texture",
+            put(textures::apply).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route(
             "/api/character-outputs/{id}/approve",
             post(characters::approve),

@@ -65,6 +65,9 @@ export const api = {
     request<null>("PUT", `/entries/${id}/character-model-mode`, mode),
   generateCharacter: (id: number, input: GenerateCharacter) =>
     request<null>("POST", `/entries/${id}/character`, input),
+  refineTexture: (id: number, form: FormData) => request<{ images: string[] }>("POST", `/character-outputs/${id}/texture-refine`, form),
+  upscaleTexture: (id: number, form: FormData) => request<{ images: string[] }>("POST", `/character-outputs/${id}/texture-upscale`, form),
+  applyTexture: (id: number, form: FormData) => request<{ filename: string }>("PUT", `/character-outputs/${id}/texture`, form),
   approveCharacterOutput: (id: number, approved: boolean) =>
     request<null>("POST", `/character-outputs/${id}/approve`, { approved }),
   setModelQuality: (id: number, quality: ModelQuality) =>

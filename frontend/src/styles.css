@@ -123,6 +123,13 @@ td.thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px;
 .character-artifact { margin: 0.6rem 0; }
 .character-artifact > img { display: block; width: 100%; margin: 0.6rem 0; }
 .character-preview-controls { margin-bottom: 0.6rem; }
+.model-viewport.selecting { cursor: crosshair; }
+.texture-editor { margin: 0.8rem 0; }
+.texture-alternatives { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.6rem; margin: 0.6rem 0; }
+.texture-alternatives button { padding: 0.2rem; }
+.texture-alternatives button.selected { border-color: var(--accent); border-width: 2px; }
+.texture-alternatives img, .texture-upscale { width: 100%; display: block; }
+.texture-upscale { max-width: 512px; margin: 0.6rem 0; }
 .model-review .review { margin-top: 0.8rem; }
 .iteration { margin-bottom: 1rem; }
 .prompt { white-space: pre-wrap; background: var(--panel); padding: 0.6rem 0.8rem; border-radius: 6px; }

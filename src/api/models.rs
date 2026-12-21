@@ -154,11 +154,9 @@ pub async fn regenerate(
 ) -> ApiResult<Json<()>> {
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let (model, entry_id, iteration_id, status) = review_target(&mut tx, id).await?;
-    if status == EntryStatus::Generating {
-        return Err(ApiError::conflict(
-            "wait for the current model generation before regenerating this entry again",
-        ));
-    }
+    // Other variants may regenerate in parallel; review_image already ensures this
+    // image's latest version has finished.
+    let _ = status;
     let feedback = request
         .feedback
         .as_deref()

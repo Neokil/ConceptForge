@@ -144,3 +144,87 @@ pub fn review_status(entry: &Entry, outputs: &[CharacterOutput]) -> EntryStatus 
         EntryStatus::ImagesAccepted
     }
 }
+
+pub struct NewOutput<'a> {
+    pub kind: CharacterOutputKind,
+    pub name: &'a str,
+    pub prompt: Option<&'a str>,
+    pub mode: Option<CharacterModelMode>,
+    pub rig_id: Option<i64>,
+}
+
+pub async fn enqueue(
+    tx: &mut sqlx::SqliteConnection,
+    entry_id: i64,
+    iteration_id: i64,
+    output: NewOutput<'_>,
+) -> sqlx::Result<()> {
+    let now = crate::db::now();
+    let job_id: i64 = sqlx::query_scalar(
+        "INSERT INTO jobs (iteration_id,status,step,created_at,updated_at)
+         VALUES (?,'queued','character',?,?) RETURNING id",
+    )
+    .bind(iteration_id)
+    .bind(&now)
+    .bind(&now)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO character_outputs (job_id,kind,name,prompt,mode,rig_id,run_key)
+         VALUES (?,?,?,?,?,?,?)",
+    )
+    .bind(job_id)
+    .bind(output.kind)
+    .bind(output.name)
+    .bind(output.prompt)
+    .bind(output.mode)
+    .bind(output.rig_id)
+    .bind(uuid::Uuid::new_v4().simple().to_string())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE entries SET status='generating',updated_at=? WHERE id=?")
+        .bind(&now)
+        .bind(entry_id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// Keep one job per character active so failures can use the regular retry path.
+pub async fn enqueue_next_animation(
+    tx: &mut sqlx::SqliteConnection,
+    entry: &Entry,
+    iteration_id: i64,
+    outputs: &[CharacterOutput],
+) -> sqlx::Result<bool> {
+    let Some(rig) = outputs
+        .iter()
+        .find(|output| output.kind == CharacterOutputKind::Rig && output.approved)
+    else {
+        return Ok(false);
+    };
+    let Some(clip) = entry.animations.iter().find(|clip| {
+        !outputs.iter().any(|output| {
+            output.kind == CharacterOutputKind::Animation
+                && output.rig_id == Some(rig.id)
+                && output.name == clip.name
+                && output.prompt.as_deref() == Some(clip.prompt.as_str())
+        })
+    }) else {
+        return Ok(false);
+    };
+    enqueue(
+        tx,
+        entry.id,
+        iteration_id,
+        NewOutput {
+            kind: CharacterOutputKind::Animation,
+            name: &clip.name,
+            prompt: Some(&clip.prompt),
+            mode: None,
+            rig_id: Some(rig.id),
+        },
+    )
+    .await?;
+    Ok(true)
+}

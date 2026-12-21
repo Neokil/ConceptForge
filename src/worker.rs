@@ -87,6 +87,7 @@ pub async fn run(state: Arc<AppState>) {
                     idle_since = None;
                     active_concept = Some(concept_id);
                 }
+                let _gpu = state.gpu.lock().await;
                 // Dropping `process` on cancellation aborts any request in flight.
                 let process = process(&state, &job, &mut comfy_used, &mut modly_used);
                 let result = if matches!(
@@ -296,7 +297,12 @@ async fn process(
             .bind(job.id)
             .execute(&mut *tx)
             .await?;
-            sqlx::query("UPDATE entries SET status = 'model_review', updated_at = ? WHERE id = ? AND status = 'generating'")
+            sqlx::query(
+                "UPDATE entries SET status = 'model_review', updated_at = ? WHERE id = ? AND status = 'generating'
+                 AND NOT EXISTS (SELECT 1 FROM jobs j JOIN iterations i ON i.id = j.iteration_id
+                                 WHERE i.entry_id = entries.id AND j.step = 'models' AND j.idle_model_id IS NULL
+                                   AND j.status IN ('queued', 'running'))",
+            )
                 .bind(&now)
                 .bind(iteration.entry_id)
                 .execute(&mut *tx)

@@ -49,6 +49,7 @@ pub struct AppState {
     /// Running jobs the user asked to cancel; the worker stops them.
     pub cancel_requests: Mutex<HashSet<i64>>,
     pub metadata_write: tokio::sync::Mutex<()>,
+    pub gpu: tokio::sync::Mutex<()>,
 }
 
 /// Pushed to the frontend via Server-Sent Events whenever an entry or its job changes.
@@ -157,6 +158,7 @@ async fn run(cli: Cli, env_file: dotenvy::Result<PathBuf>) -> Result<()> {
         wake: Notify::new(),
         cancel_requests: Mutex::new(HashSet::new()),
         metadata_write: tokio::sync::Mutex::new(()),
+        gpu: tokio::sync::Mutex::new(()),
     });
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));

@@ -1,8 +1,9 @@
 import {
   AmbientLight, AnimationMixer, Bone, Box3, DirectionalLight, Group, Material, Mesh, MeshStandardMaterial,
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Scene, ShadowMaterial,
-  SkeletonHelper, Sphere, Texture, Vector3, WebGLRenderer,
+  Raycaster, SkeletonHelper, Sphere, Texture, Vector2, Vector3, WebGLRenderer,
 } from "three";
+import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -119,6 +120,12 @@ export function createModelComparison(host: HTMLElement) {
         render();
       };
     },
+    pick(clientX: number, clientY: number) {
+      for (const view of views) {
+        const found = view.pick(clientX, clientY);
+        if (found) return found;
+      }
+    },
     setSkeleton(visible: boolean) {
       for (const view of views) view.setSkeleton(visible);
       render();
@@ -166,6 +173,7 @@ export function createModelComparison(host: HTMLElement) {
 type ModelView = ReturnType<typeof createModelView>;
 
 export type ModelInspection = { joints: string[]; duration: number };
+export type TexturePick = { imageIndex: number; u: number; v: number; image: CanvasImageSource };
 
 function createModelView(
   host: HTMLElement, url: string, onLoad: (hasTextures: boolean, inspection: ModelInspection) => void, onError: () => void,
@@ -200,6 +208,8 @@ function createModelView(
   const abort = new AbortController();
   let loaded = false;
   let hasTextures = false;
+  let parser: GLTF["parser"] | undefined;
+  const raycaster = new Raycaster();
   let skeleton: SkeletonHelper | undefined;
   let mixer: AnimationMixer | undefined;
   let playing = false;
@@ -242,6 +252,7 @@ function createModelView(
       return;
     }
     abort.signal.addEventListener("abort", disposeAsset, { once: true });
+    parser = gltf.parser;
 
     gltf.scene.traverse((object) => {
       if (!(object instanceof Mesh)) return;
@@ -297,6 +308,25 @@ function createModelView(
       const bone = joints[index];
       test = bone ? { bone, rest: bone.quaternion.clone() } : undefined;
       bone?.rotateZ(degrees * Math.PI / 180);
+    },
+    pick(clientX: number, clientY: number): TexturePick | undefined {
+      if (!parser) return;
+      const bounds = host.getBoundingClientRect();
+      raycaster.setFromCamera(new Vector2(
+        ((clientX - bounds.left) / bounds.width) * 2 - 1,
+        -((clientY - bounds.top) / bounds.height) * 2 + 1,
+      ), camera);
+      const hit = raycaster.intersectObjects([...meshes.keys()], false)[0];
+      if (!hit?.uv) return;
+      const original = meshes.get(hit.object as Mesh);
+      const list = Array.isArray(original) ? original : original ? [original] : [];
+      const material = list[Array.isArray(original) ? hit.face?.materialIndex ?? 0 : 0] as MeshStandardMaterial | undefined;
+      const map = material?.map;
+      const index = map ? parser.associations.get(map)?.textures : undefined;
+      const source = index === undefined ? undefined : parser.json.textures?.[index]?.source;
+      const image = map?.image as CanvasImageSource | undefined;
+      if (source === undefined || !image) return;
+      return { imageIndex: source, u: hit.uv.x, v: hit.uv.y, image };
     },
     dispose() {
       abort.abort();

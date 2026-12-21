@@ -110,6 +110,41 @@ pub fn character_angle(reference: &str, params: &GenerationParams) -> Result<Val
     Ok(graph)
 }
 
+pub fn texture_patch(reference: &str, mask: &str, prompt: String, seed: i64) -> Result<Value> {
+    let mut graph = character_angle(
+        reference,
+        &GenerationParams {
+            positive_prompt: prompt,
+            negative_prompt: None,
+            seed,
+            width: None,
+            height: None,
+            steps: None,
+            guidance: None,
+            models: Default::default(),
+        },
+    )?;
+    graph["13"] = serde_json::json!({"class_type":"LoadImage","inputs":{"image":mask}});
+    graph["14"] =
+        serde_json::json!({"class_type":"ImageToMask","inputs":{"image":["13",0],"channel":"red"}});
+    graph["15"] = serde_json::json!({"class_type":"SetLatentNoiseMask","inputs":{"samples":["11",0],"mask":["14",0]}});
+    graph["7"]["inputs"]["latent_image"] = serde_json::json!(["15", 0]);
+    graph["7"]["inputs"]["denoise"] = serde_json::json!(0.58);
+    Ok(graph)
+}
+
+pub fn texture_upscale(image: &str, width: u32, height: u32, strength: f64) -> Value {
+    use serde_json::json;
+    json!({
+        "1": {"class_type":"LoadImage","inputs":{"image":image}},
+        "2": {"class_type":"UpscaleModelLoader","inputs":{"model_name":"4x-UltraSharp.safetensors"}},
+        "3": {"class_type":"ImageUpscaleWithModel","inputs":{"upscale_model":["2",0],"image":["1",0]}},
+        "4": {"class_type":"ImageScale","inputs":{"image":["3",0],"upscale_method":"lanczos","width":width,"height":height,"crop":"disabled"}},
+        "5": {"class_type":"ImageScale","inputs":{"image":["1",0],"upscale_method":"lanczos","width":width,"height":height,"crop":"disabled"}},
+        "6": {"class_type":"ImageBlend","inputs":{"image1":["5",0],"image2":["4",0],"blend_factor":strength,"blend_mode":"normal"}},
+        "7": {"class_type":"PreviewImage","inputs":{"images":["6",0]}}
+    })
+}
 pub fn list(dir: &Path) -> Result<Vec<Workflow>> {
     let mut result = Vec::new();
     let Ok(folders) = std::fs::read_dir(dir) else {

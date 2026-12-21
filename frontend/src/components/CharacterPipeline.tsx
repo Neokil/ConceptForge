@@ -5,8 +5,9 @@ import type { CharacterModelMode } from "../bindings/CharacterModelMode";
 import type { CharacterOutput } from "../bindings/CharacterOutput";
 import type { GenerateCharacter } from "../bindings/GenerateCharacter";
 import type { RequiredAnimation } from "../bindings/RequiredAnimation";
-import type { ModelInspection, createModelComparison } from "../modelPreview";
+import type { ModelInspection, TexturePick, createModelComparison } from "../modelPreview";
 import { ErrorText } from "./common";
+import { TextureEditor } from "./TextureEditor";
 
 const angles: CharacterAngle[] = ["right", "back", "left"];
 
@@ -46,47 +47,9 @@ export function CharacterPipeline({ entryId, savedMode, frontApproved, locked, o
   return (
     <section>
       <h2>Character model</h2>
-      <label className="wide-input">
-        <span>Pixal3D input mode</span>
-        <select value={mode} disabled={busy} onChange={(event) => {
-          const value = event.target.value as CharacterModelMode;
-          void act(async () => {
-            await api.setCharacterModelMode(entryId, value);
-            setMode(value);
-          });
-        }}>
-          <option value="single_image">Single image — use the front reference</option>
-          <option value="multi_image">Multiple images — add more angles</option>
-        </select>
-      </label>
       <ErrorText error={error} />
       {frontApproved ? (
         <>
-          {mode === "multi_image" && (
-            <section>
-              <h2>Additional views</h2>
-              <p className="hint">Approve at least one additional angle. Pixal3D uses the front image and the approved angles in their declared roles.</p>
-              <div className="cards">
-                {angles.map((angle) => (
-                  <div className="card" key={angle}>
-                    <h3 className="character-angle">{angle}</h3>
-                    <ArtifactReview versions={outputs.filter((output) =>
-                      output.kind === "view" && output.name === angle && output.filename)}
-                      approve={approve} disabled={blocked} />
-                    <button disabled={blocked} onClick={() => void generate({ kind: "view", angle })}>
-                      Generate {angle} view
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-          <div className="row">
-            <button className="primary" disabled={blocked || !canBuild} onClick={() => void generate({ kind: "rig" })}>
-              {mode === "single_image" ? "Generate rig from front image" : "Generate rig from approved views"}
-            </button>
-          </div>
-          <ArtifactReview versions={rigs} approve={approve} disabled={blocked} />
           {activeRig && (
             <section>
               <h2>Animation review</h2>
@@ -106,16 +69,61 @@ export function CharacterPipeline({ entryId, savedMode, frontApproved, locked, o
               ))}
             </section>
           )}
+          <section>
+            <h2>Rig</h2>
+            <div className="row">
+              <button className="primary" disabled={blocked || !canBuild} onClick={() => void generate({ kind: "rig" })}>
+                {mode === "single_image" ? "Generate rig from front image" : "Generate rig from approved views"}
+              </button>
+            </div>
+            <ArtifactReview versions={rigs} approve={approve} disabled={blocked} editable reload={reload} />
+          </section>
+          <section>
+            <h2>Modeling input</h2>
+            <label className="wide-input">
+              <span>Pixal3D input mode</span>
+              <select value={mode} disabled={busy} onChange={(event) => {
+                const value = event.target.value as CharacterModelMode;
+                void act(async () => {
+                  await api.setCharacterModelMode(entryId, value);
+                  setMode(value);
+                });
+              }}>
+                <option value="single_image">Single image — use the front reference</option>
+                <option value="multi_image">Multiple images — add more angles</option>
+              </select>
+            </label>
+            {mode === "multi_image" && (
+              <>
+                <p className="hint">Approve at least one additional angle. Pixal3D uses the front image and the approved angles in their declared roles.</p>
+                <div className="cards">
+                  {angles.map((angle) => (
+                    <div className="card" key={angle}>
+                      <h3 className="character-angle">{angle}</h3>
+                      <ArtifactReview versions={outputs.filter((output) =>
+                        output.kind === "view" && output.name === angle && output.filename)}
+                        approve={approve} disabled={blocked} />
+                      <button disabled={blocked} onClick={() => void generate({ kind: "view", angle })}>
+                        Generate {angle} view
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
         </>
       ) : <p className="hint">Approve a front reference before generating a character model.</p>}
     </section>
   );
 }
 
-function ArtifactReview({ versions, approve, disabled }: {
+function ArtifactReview({ versions, approve, disabled, editable, reload }: {
   versions: CharacterOutput[];
   approve: (id: number, approved: boolean) => Promise<void>;
   disabled: boolean;
+  editable?: boolean;
+  reload?: () => void;
 }) {
   const [id, setId] = useState<number>();
   const output = versions.find((candidate) => candidate.id === id) ?? versions[0];
@@ -137,7 +145,8 @@ function ArtifactReview({ versions, approve, disabled }: {
         </label>
       )}
       {output.kind === "view" ? <img src={url} alt={`${output.name} A-pose reference`} />
-        : <CharacterPreview key={output.id} url={url} />}
+        : <CharacterPreview key={`${output.id}-${output.filename}`} url={`${url}?v=${encodeURIComponent(output.filename ?? "")}`}
+            editor={editable && output.filename && reload ? { id: output.id, filename: output.filename, disabled, reload } : undefined} />}
       <div className="row">
         <button disabled={disabled} onClick={() => void approve(output.id, !output.approved)}>
           {output.approved ? "Undo approval" : "Approve"}
@@ -149,7 +158,13 @@ function ArtifactReview({ versions, approve, disabled }: {
   );
 }
 
-function CharacterPreview({ url }: { url: string }) {
+function CharacterPreview({ url, editor }: {
+  url: string;
+  editor?: { id: number; filename: string; disabled: boolean; reload: () => void };
+}) {
+  const [selecting, setSelecting] = useState(false);
+  const [pick, setPick] = useState<TexturePick>();
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   const gallery = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const renderer = useRef<ReturnType<typeof createModelComparison> | null>(null);
@@ -180,10 +195,27 @@ function CharacterPreview({ url }: { url: string }) {
   return (
     <>
       <div className="model-gallery gallery" ref={gallery}>
-        <div className="model-viewport" ref={viewport} tabIndex={0} aria-label="Character model preview">
+        <div className={`model-viewport${selecting ? " selecting" : ""}`} ref={viewport} tabIndex={0} aria-label="Character model preview"
+          onPointerDownCapture={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}
+          onClick={(event) => {
+            const start = pointer.current;
+            pointer.current = null;
+            if (selecting && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6) {
+              setPick(renderer.current?.pick(event.clientX, event.clientY));
+            }
+          }}>
           {!inspection && <div className="placeholder">{error ?? "Loading 3D preview…"}</div>}
         </div>
       </div>
+      {inspection && editor && (
+        <label className="filter-toggle">
+          <input type="checkbox" checked={selecting} onChange={(event) => setSelecting(event.target.checked)} />
+          Select texture area
+        </label>
+      )}
+      {inspection && editor && (
+        <TextureEditor outputId={editor.id} filename={editor.filename} pick={pick} disabled={editor.disabled} reload={editor.reload} />
+      )}
       {inspection && (
         <div className="row character-preview-controls">
           {inspection.joints.length > 0 && (
