@@ -18,6 +18,14 @@ use crate::{
     workflow::{self, GenerationParams},
 };
 
+/// UniRig skeleton prior; set CONCEPTFORGE_UNIRIG_PROFILE=articulationxl for UniRig's default.
+fn unirig_profile() -> String {
+    std::env::var("CONCEPTFORGE_UNIRIG_PROFILE")
+        .ok()
+        .filter(|value| matches!(value.as_str(), "articulationxl" | "vroid"))
+        .unwrap_or_else(|| "vroid".into())
+}
+
 pub fn bridge_config() -> Result<(reqwest::Url, String)> {
     let mut url = reqwest::Url::parse(&std::env::var("CONCEPTFORGE_CHARACTER_BRIDGE").context(
         "set CONCEPTFORGE_CHARACTER_BRIDGE to the character companion on the Modly host",
@@ -224,7 +232,7 @@ pub async fn process(
                     filename: front,
                     bytes: front_bytes,
                     model: "kimodo-soma-rp/animate-rigged-mesh",
-                    params: json!({"remesh":"none","prompt":output.prompt,"rigged_mesh_path":rig_path,"num_samples":1}),
+                    params: json!({"remesh":"none","node_id":"animate-rigged-mesh","model_id":"kimodo-soma-rp/animate-rigged-mesh","prompt":output.prompt,"rigged_mesh_path":rig_path,"num_samples":1}),
                 }, report).await?
             };
             check_cancel(state, job)?;
@@ -236,6 +244,11 @@ pub async fn process(
                 Err(error) => {
                     if clip.is_some() {
                         set_remote(state, output.id, None, None).await?;
+                        if let Some(reason) = modly.kimodo_failure(&path).await {
+                            return Err(anyhow::anyhow!(
+                                "Kimodo could not animate this rig: {reason}. Regenerate the rig with a humanoid skeleton."
+                            ));
+                        }
                     }
                     return Err(error);
                 }
@@ -261,8 +274,9 @@ pub async fn process(
     sqlx::query("UPDATE character_outputs SET filename=?, mesh_path=?, modly_url=?, remote_id=NULL WHERE id=?")
         .bind(&filename).bind(remote_mesh).bind(modly_url).bind(output.id).execute(&mut *tx).await?;
     let outputs = character::outputs(&mut *tx, iteration.id).await?;
+    let settled = character::settled_status(&mut tx, &entry, iteration.id, job.id).await?;
     sqlx::query("UPDATE entries SET status=?,updated_at=? WHERE id=?")
-        .bind(character::review_status(&entry, &outputs))
+        .bind(settled)
         .bind(db::now())
         .bind(entry.id)
         .execute(&mut *tx)
@@ -274,7 +288,7 @@ pub async fn process(
         .execute(&mut *tx)
         .await?;
     if output.kind == CharacterOutputKind::Animation {
-        character::enqueue_next_animation(&mut tx, &entry, iteration.id, &outputs).await?;
+        character::enqueue_missing_animations(&mut tx, &entry, iteration.id, &outputs).await?;
     }
     tx.commit().await?;
     state.emit(entry.id).await;
@@ -527,7 +541,7 @@ impl Bridge {
             let request = if start {
                 self.client
                     .post(url.clone())
-                    .json(&json!({"mesh":mesh,"attempt":job.attempts}))
+                    .json(&json!({"mesh":mesh,"attempt":job.attempts,"generation_profile":unirig_profile(),"metadata_mode":"auto"}))
             } else {
                 self.client.get(url.clone())
             };

@@ -109,6 +109,10 @@ pub struct CharacterOutput {
     pub mesh_path: Option<String>,
     #[serde(skip)]
     pub modly_url: Option<String>,
+    #[sqlx(default)]
+    pub job_status: Option<crate::db::JobStatus>,
+    #[sqlx(default)]
+    pub job_error: Option<String>,
 }
 
 pub async fn outputs<'e>(
@@ -116,7 +120,7 @@ pub async fn outputs<'e>(
     iteration_id: i64,
 ) -> sqlx::Result<Vec<CharacterOutput>> {
     sqlx::query_as(
-        "SELECT a.* FROM character_outputs a JOIN jobs j ON j.id=a.job_id
+        "SELECT a.*, j.status AS job_status, j.error AS job_error FROM character_outputs a JOIN jobs j ON j.id=a.job_id
          WHERE j.iteration_id=? ORDER BY a.id DESC",
     )
     .bind(iteration_id)
@@ -190,8 +194,8 @@ pub async fn enqueue(
     Ok(())
 }
 
-/// Keep one job per character active so failures can use the regular retry path.
-pub async fn enqueue_next_animation(
+/// Queues every required clip that has no attempt yet, so all of them can be reviewed together.
+pub async fn enqueue_missing_animations(
     tx: &mut sqlx::SqliteConnection,
     entry: &Entry,
     iteration_id: i64,
@@ -203,28 +207,51 @@ pub async fn enqueue_next_animation(
     else {
         return Ok(false);
     };
-    let Some(clip) = entry.animations.iter().find(|clip| {
+    let mut queued = false;
+    for clip in entry.animations.iter().filter(|clip| {
         !outputs.iter().any(|output| {
             output.kind == CharacterOutputKind::Animation
                 && output.rig_id == Some(rig.id)
                 && output.name == clip.name
                 && output.prompt.as_deref() == Some(clip.prompt.as_str())
         })
-    }) else {
-        return Ok(false);
-    };
-    enqueue(
-        tx,
-        entry.id,
-        iteration_id,
-        NewOutput {
-            kind: CharacterOutputKind::Animation,
-            name: &clip.name,
-            prompt: Some(&clip.prompt),
-            mode: None,
-            rig_id: Some(rig.id),
-        },
+    }) {
+        enqueue(
+            tx,
+            entry.id,
+            iteration_id,
+            NewOutput {
+                kind: CharacterOutputKind::Animation,
+                name: &clip.name,
+                prompt: Some(&clip.prompt),
+                mode: None,
+                rig_id: Some(rig.id),
+            },
+        )
+        .await?;
+        queued = true;
+    }
+    Ok(queued)
+}
+
+/// Entry status after a character job ends: still generating while other jobs wait.
+pub async fn settled_status(
+    tx: &mut sqlx::SqliteConnection,
+    entry: &Entry,
+    iteration_id: i64,
+    ended_job: i64,
+) -> sqlx::Result<EntryStatus> {
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM jobs WHERE iteration_id = ? AND id != ? AND step = 'character'
+                       AND status IN ('queued', 'running'))",
     )
+    .bind(iteration_id)
+    .bind(ended_job)
+    .fetch_one(&mut *tx)
     .await?;
-    Ok(true)
+    if pending {
+        return Ok(EntryStatus::Generating);
+    }
+    let outputs = outputs(&mut *tx, iteration_id).await?;
+    Ok(review_status(entry, &outputs))
 }

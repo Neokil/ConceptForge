@@ -65,6 +65,23 @@ export function ModelReviewPanel({
     }
   };
 
+  const renderGroup = ({ image, completed, approved, ready, idle }: (typeof groups)[number]) => (
+    <div className="card" id={`model-variant-${image.id}`} key={image.id}>
+      <h3>Image {image.variant}</h3>
+      <div className="row">
+        <a href={imageUrl(image.id)} target="_blank" rel="noreferrer">Open source image</a>
+        {approved && <span className="badge badge-accepted">Approved</span>}
+        {image.models_discarded && <span className="badge badge-pending">Models discarded</span>}
+      </div>
+      {!image.models_discarded && (
+        <ModelReviewGroup image={image} models={completed} comparison={comparison} reportTexture={reportTexture}
+          canReview={ready} canRegenerate={idle} savingQuality={savingQuality} advance={() => advance(image)} />
+      )}
+    </div>
+  );
+  const resolved = groups.filter(({ approved, image }) => approved || image.models_discarded);
+  const open = groups.filter((group) => !resolved.includes(group));
+
   return (
     <section className="model-review">
       <h2>3D models</h2>
@@ -86,20 +103,13 @@ export function ModelReviewPanel({
       )}
       <ErrorText error={viewerError} />
       <div className="gallery model-gallery model-variants" ref={gallery}>
-        {groups.map(({ image, completed, approved, ready, idle }) => (
-          <div className="card" id={`model-variant-${image.id}`} key={image.id}>
-            <h3>Image {image.variant}</h3>
-            <div className="row">
-              <a href={imageUrl(image.id)} target="_blank" rel="noreferrer">Open source image</a>
-              {approved && <span className="badge badge-accepted">Approved</span>}
-              {image.models_discarded && <span className="badge badge-pending">Models discarded</span>}
-            </div>
-            {!image.models_discarded && (
-              <ModelReviewGroup image={image} models={completed} comparison={comparison} reportTexture={reportTexture}
-                canReview={ready} canRegenerate={idle} savingQuality={savingQuality} advance={() => advance(image)} />
-            )}
-          </div>
-        ))}
+        {open.map(renderGroup)}
+        {resolved.length > 0 && (
+          <details className="resolved-variants">
+            <summary>Approved or discarded images ({resolved.length})</summary>
+            <div className="gallery model-variants">{resolved.map(renderGroup)}</div>
+          </details>
+        )}
       </div>
     </section>
   );

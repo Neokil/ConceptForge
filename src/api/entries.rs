@@ -416,6 +416,44 @@ pub async fn reopen(State(state): State<AppStateRef>, Path(id): Path<i64>) -> Ap
     Ok(Json(()))
 }
 
+/// Takes a finished object back to 3D review: approvals and discards are cleared.
+pub async fn reopen_models(
+    State(state): State<AppStateRef>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<()>> {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let updated = sqlx::query(
+        "UPDATE entries SET status = 'model_review', updated_at = ? WHERE id = ?
+         AND status = 'accepted' AND entry_type = 'object'",
+    )
+    .bind(db::now())
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(ApiError::conflict(
+            "only a finished object can return to 3D review",
+        ));
+    }
+    let iteration = db::latest_iteration(&mut *tx, id)
+        .await?
+        .ok_or_else(|| ApiError::conflict("the entry has no iteration"))?;
+    sqlx::query(
+        "UPDATE model_revisions SET approved = 0 WHERE image_id IN (SELECT id FROM images WHERE iteration_id = ?)",
+    )
+    .bind(iteration.id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE images SET models_discarded = 0 WHERE iteration_id = ?")
+        .bind(iteration.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    state.emit(id).await;
+    Ok(Json(()))
+}
+
 pub async fn open_folder(
     State(state): State<AppStateRef>,
     Path(id): Path<i64>,

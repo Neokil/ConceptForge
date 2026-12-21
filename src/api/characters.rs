@@ -19,7 +19,11 @@ pub enum GenerateCharacter {
     Animation { name: String },
 }
 
-async fn ready(tx: &mut sqlx::SqliteConnection, id: i64) -> ApiResult<(Entry, Iteration)> {
+async fn ready(
+    tx: &mut sqlx::SqliteConnection,
+    id: i64,
+    while_generating: bool,
+) -> ApiResult<(Entry, Iteration)> {
     let entry: Entry =
         sqlx::query_as("SELECT * FROM entries WHERE id=? AND entry_type='character'")
             .bind(id)
@@ -38,6 +42,7 @@ async fn ready(tx: &mut sqlx::SqliteConnection, id: i64) -> ApiResult<(Entry, It
         entry.status,
         EntryStatus::ImagesAccepted | EntryStatus::Accepted
     ) && !failed_character_job
+        && !(while_generating && entry.status == EntryStatus::Generating)
     {
         return Err(ApiError::conflict(
             "the character is not ready for this action",
@@ -52,7 +57,12 @@ pub async fn generate(
     Json(request): Json<GenerateCharacter>,
 ) -> ApiResult<Json<()>> {
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let (entry, it) = ready(&mut tx, id).await?;
+    let (entry, it) = ready(
+        &mut tx,
+        id,
+        matches!(request, GenerateCharacter::Animation { .. }),
+    )
+    .await?;
     let outputs = character::outputs(&mut *tx, it.id).await?;
     let (kind, name, prompt, mode, rig_id) = match &request {
         GenerateCharacter::View { angle } => {
@@ -135,7 +145,7 @@ pub async fn approve(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("character output"))?;
-    let (entry, it) = ready(&mut tx, entry_id).await?;
+    let (entry, it) = ready(&mut tx, entry_id, true).await?;
     if iteration_id != it.id {
         return Err(ApiError::conflict(
             "this output belongs to an older front reference",
@@ -180,11 +190,12 @@ pub async fn approve(
     }
     let queued = request.approved
         && output.kind == CharacterOutputKind::Rig
-        && character::enqueue_next_animation(&mut tx, &entry, it.id, &outputs).await?;
+        && character::enqueue_missing_animations(&mut tx, &entry, it.id, &outputs).await?;
     // Keep an unrelated failed attempt available for retry until a new job is queued.
+    let settled = character::settled_status(&mut tx, &entry, it.id, 0).await?;
     if !queued && entry.status != EntryStatus::Failed {
         sqlx::query("UPDATE entries SET status=?,updated_at=? WHERE id=?")
-            .bind(character::review_status(&entry, &outputs))
+            .bind(settled)
             .bind(db::now())
             .bind(entry_id)
             .execute(&mut *tx)

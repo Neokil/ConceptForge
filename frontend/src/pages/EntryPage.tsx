@@ -8,8 +8,9 @@ import type { RequiredAnimation } from "../bindings/RequiredAnimation";
 import type { WorkflowDetails } from "../bindings/WorkflowDetails";
 import { ConfigEditor } from "../components/ConfigEditor";
 import { CharacterPipeline } from "../components/CharacterPipeline";
-import { NextEntryButton, nextReviewEntry } from "../components/NextEntryButton";
+import { nextReviewEntry } from "../components/NextEntryButton";
 import { ModelReviewPanel } from "../components/ModelReviewPanel";
+import { CollectionDialog, type Step, StepTimeline } from "../components/StepTimeline";
 import { ErrorText, JobProgress, StatusBadge, action } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
 
@@ -19,6 +20,16 @@ const qualityLabels: Record<ModelQuality, string> = {
   standard: "Standard",
   high: "High",
 };
+
+const objectSteps: Step[] = [
+  { id: "images", label: "Images" },
+  { id: "models", label: "3D model" },
+];
+const characterSteps: Step[] = [
+  { id: "images", label: "Front reference" },
+  { id: "rig", label: "Model & rig" },
+  { id: "animations", label: "Animations" },
+];
 
 export function EntryPage({ id }: { id: number }) {
   const { data, error: loadError, reload } = useLoader(() => api.entry(id), [id]);
@@ -35,12 +46,14 @@ export function EntryPage({ id }: { id: number }) {
   } | null>(null);
   const [showConfig, setShowConfig] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [finished, setFinished] = useState(false);
 
   useEvents((e) => e.entry_id === id, (e) => setJob(e.job), reload);
   useEffect(() => {
     api.workflows().then(setWorkflows, () => {});
     api.ollamaModels().then(setLlmModels, () => {});
   }, []);
+  useEffect(() => setFinished(false), [id]);
 
   const latest = data?.iterations[data.iterations.length - 1];
   useEffect(() => {
@@ -67,6 +80,16 @@ export function EntryPage({ id }: { id: number }) {
   const generatingModels = entry.status === "generating" && job?.step === "models";
   const canReviewModels = entry.status === "model_review" || generatingModels || (entry.status === "failed" && job?.step === "models");
 
+  // Which step of the process the entry is in.
+  const steps = character ? characterSteps : objectSteps;
+  const activeRig = data.character_outputs.find((output) => output.kind === "rig" && output.approved);
+  const complete = entry.status === "accepted";
+  const working = entry.status === "generating" || entry.status === "failed";
+  const imageStep = entry.status === "pending" || entry.status === "review"
+    || (working && (!job || job.step === "prompt" || job.step === "images" || job.step === "finalize"));
+  const stepIndex = complete ? steps.length - 1 : imageStep ? 0 : character ? (activeRig ? 2 : 1) : 1;
+  const step = steps[stepIndex].id;
+
   const advanceReview = async (modelsOnly = false) => {
     try {
       const { entries } = await api.concept(concept.id);
@@ -76,11 +99,26 @@ export function EntryPage({ id }: { id: number }) {
         window.location.hash = `#/entries/${next.id}`;
         return;
       }
+      setFinished(true);
     } catch (error) {
       reload();
       throw error;
     }
     reload();
+  };
+  const canRevert = (index: number) => !locked && (index < stepIndex || (complete && index === stepIndex && !character));
+  const goBack = async (index: number) => {
+    const target = steps[index].label;
+    if (!confirm(`Go back to “${target}”? Later results stay available until you approve this step again.`)) return;
+    setError(null);
+    try {
+      if (index === 0) await api.reopenEntry(id);
+      else if (character && activeRig) await api.approveCharacterOutput(activeRig.id, false);
+      else await api.reopenModels(id);
+      reload();
+    } catch (failure) {
+      setError((failure as Error).message);
+    }
   };
   const saveConfig = async () => {
     if (configDirty) await api.updateEntry(id, { overrides: config });
@@ -139,9 +177,23 @@ export function EntryPage({ id }: { id: number }) {
   };
 
   const history = data.iterations.slice(0, -1).reverse();
+  const failure = entry.status === "failed" && (
+    <div className="failure">
+      {job?.status === "cancelled" ? (
+        <p className="hint">Generation cancelled. Completed outputs are kept.</p>
+      ) : (
+        <p className="error">{job?.step === "character" ? "Character generation" : job?.step === "models" ? "3D generation" : job?.step === "finalize" ? "Finalizing approval" : "Image generation"} failed: {job?.error ?? latest?.error}</p>
+      )}
+      <button className="primary" disabled={savingQuality} onClick={generate}>
+        {job?.status === "cancelled" ? "Continue" : job?.step === "models" ? "Retry 3D models" : "Retry"}
+      </button>
+    </div>
+  );
+  const progress = (entry.status === "generating" || generatingExtra) && <JobProgress job={job} />;
+  const approvedFront = latest?.images.find((image) => image.selected && image.status === "done");
 
   return (
-    <div>
+    <div className="entry-page">
       <p className="breadcrumb">
         <a href="#/">Concepts</a> / <a href={`#/concepts/${concept.id}`}>{concept.name}</a>
       </p>
@@ -209,13 +261,8 @@ export function EntryPage({ id }: { id: number }) {
               {entry.number}. {entry.title} <StatusBadge status={entry.status} />
             </h1>
             <p className="description">{entry.description}</p>
-            <p className="hint">
-              {character && "Character · "}Folder: {concept.folder_name}/{entry.folder_name}
-              {latest && ` · Iteration ${latest.number}`}
-            </p>
           </div>
           <div className="row">
-            <NextEntryButton conceptId={concept.id} entryId={id} />
             <button onClick={action(setError, () => api.openFolder(id))}>Open folder</button>
             <button
               disabled={locked}
@@ -230,139 +277,130 @@ export function EntryPage({ id }: { id: number }) {
         </div>
       )}
 
-      {character && !editing && (
-        <section>
-          <h2>Required animations</h2>
-          {entry.animations.length > 0
-            ? <ul>{entry.animations.map(({ name, prompt }) => <li key={name}><strong>{name}:</strong> {prompt}</li>)}</ul>
-            : <p className="hint">No animations specified. Use Edit to add them.</p>}
-        </section>
-      )}
-
-      <section>
-        {!character && (
-          <div className="row">
-            <label>
-              <span>3D model quality</span>
-              <select value={modelQuality} disabled={savingQuality}
-                onChange={(event) => void saveQuality(event.target.value as ModelQuality)}>
-                <option value="auto">{qualityLabels.auto} ({qualityLabels[data.automatic_model_quality]})</option>
-                <option value="low">Low · 5k triangles, 1K texture</option>
-                <option value="standard">Standard · 20k triangles, 1K texture</option>
-                <option value="high">High · 50k triangles, 2K texture</option>
-              </select>
-            </label>
-            <span className="hint">Applies to new 3D runs when game-asset preparation and texture baking are enabled.</span>
-          </div>
-        )}
-        <h2 className="toggle" onClick={() => setShowConfig(!showConfig)}>
-          {showConfig ? "▾" : "▸"} Generation settings{" "}
-          {Object.keys(data.overrides).length > 0 && <span className="marker overridden">overrides set</span>}
-          {configDirty && <span className="marker overridden">unsaved</span>}
-        </h2>
-        {showConfig && (
-          <>
-            <ConfigEditor
-              value={config}
-              onChange={setConfig}
-              workflows={workflows}
-              llmModels={llmModels}
-              defaults={data.defaults}
-            />
-            <div className="row">
-              <button disabled={!configDirty || locked} onClick={action(setError, saveConfig, reload)}>
-                Save settings
-              </button>
-              <span className="hint">Saved settings apply to this and all future iterations of this entry.</span>
-            </div>
-          </>
-        )}
-      </section>
+      <StepTimeline steps={steps} current={stepIndex} complete={complete} busy={locked}
+        canRevert={canRevert} onRevert={(index) => void goBack(index)} />
 
       <ErrorText error={error} />
 
-      {character && (
-        <CharacterPipeline key={`${entry.id}-${latest?.id ?? ""}`} entryId={entry.id} savedMode={entry.character_model_mode}
-          frontApproved={!inReview && (entry.status === "images_accepted" || entry.status === "accepted" || job?.step === "character")}
-          locked={locked} outputs={data.character_outputs} animations={entry.animations} reload={reload} />
-      )}
-
-      <section>
-        {entry.status === "pending" && (
-          <button className="primary" onClick={generate}>
-            {character ? "Generate front reference" : "Generate"}
-          </button>
-        )}
-        {(entry.status === "generating" || generatingExtra) && <JobProgress job={job} />}
-        {entry.status === "failed" && (
-          <div>
-            {job?.status === "cancelled" ? (
-              <p className="hint">Generation cancelled. Completed outputs are kept.</p>
-            ) : (
-              <p className="error">{job?.step === "character" ? "Character generation" : job?.step === "models" ? "3D generation" : job?.step === "finalize" ? "Finalizing approval" : "Image generation"} failed: {job?.error ?? latest?.error}</p>
+      <div className="step-view" key={`${id}-${step}`}>
+        {step === "images" && (
+          <>
+            <section>
+              {entry.status === "pending" && (
+                <button className="primary" onClick={generate}>
+                  {character ? "Generate front reference" : "Generate"}
+                </button>
+              )}
+              {progress}
+              {failure}
+              {latest && (
+                <IterationView
+                  iteration={latest}
+                  selectable={inReview}
+                  selected={inReview ? selected : undefined}
+                  onToggle={toggle}
+                />
+              )}
+              {inReview && (
+                <div className="review">
+                  <label>
+                    <span>Feedback (optional)</span>
+                    <textarea rows={3} value={feedback} onChange={(e) => setFeedback(e.target.value)} />
+                  </label>
+                  <div className="row">
+                    <button className="primary" disabled={savingQuality || (character && selected.size !== 1)} onClick={accept}>
+                      {character ? "Approve front reference" : "Accept selected"}
+                    </button>
+                    <button onClick={generate}>Next iteration</button>
+                    <button onClick={saveAndAdvance}>Save review</button>
+                    <span className="hint">{selected.size} selected</span>
+                  </div>
+                  <p className="hint">{character
+                    ? "Select one straight-on, full-body A-pose image. Approving it starts modeling and rigging."
+                    : "Approving images starts 3D model generation once the whole collection's images are reviewed."}</p>
+                </div>
+              )}
+            </section>
+            <section>
+              <h2 className="toggle" onClick={() => setShowConfig(!showConfig)}>
+                {showConfig ? "▾" : "▸"} Generation settings{" "}
+                {Object.keys(data.overrides).length > 0 && <span className="marker overridden">overrides set</span>}
+                {configDirty && <span className="marker overridden">unsaved</span>}
+              </h2>
+              {showConfig && (
+                <>
+                  <ConfigEditor value={config} onChange={setConfig} workflows={workflows} llmModels={llmModels} defaults={data.defaults} />
+                  <div className="row">
+                    <button disabled={!configDirty || locked} onClick={action(setError, saveConfig, reload)}>
+                      Save settings
+                    </button>
+                    <span className="hint">Saved settings apply to this and all future iterations of this entry.</span>
+                  </div>
+                </>
+              )}
+            </section>
+            {history.length > 0 && (
+              <section>
+                <h2>History</h2>
+                {history.map((iteration) => (
+                  <details key={iteration.id}>
+                    <summary>
+                      Iteration {iteration.number} · {iteration.images.filter((i) => i.selected).length} selected
+                      {iteration.review_feedback && ` · “${iteration.review_feedback}”`}
+                    </summary>
+                    <IterationView iteration={iteration} />
+                  </details>
+                ))}
+              </section>
             )}
-            <button className="primary" disabled={savingQuality} onClick={generate}>
-              {job?.status === "cancelled" ? "Continue" : job?.step === "models" ? "Retry 3D models" : "Retry"}
-            </button>
-          </div>
+          </>
         )}
-        {(entry.status === "accepted" || entry.status === "images_accepted" || entry.status === "model_review") && (
-          <button disabled={locked} onClick={action(setError, () => api.reopenEntry(id), reload)}>Reopen image review</button>
-        )}
-        {!character && entry.status === "images_accepted" && (
-          <p className="hint">3D generation starts when the other entries finish image review.</p>
-        )}
-        {latest && (
-          <IterationView
-            iteration={latest}
-            selectable={inReview}
-            selected={inReview ? selected : undefined}
-            onToggle={toggle}
-          />
-        )}
-        {inReview && (
-          <div className="review">
-            <label>
-              <span>Feedback (optional)</span>
-              <textarea rows={3} value={feedback} onChange={(e) => setFeedback(e.target.value)} />
-            </label>
-            <div className="row">
-              <button className="primary" onClick={generate}>
-                Next iteration
-              </button>
-              <button disabled={savingQuality || (character && selected.size !== 1)} onClick={accept}>
-                {character ? "Approve front reference" : "Accept selected"}
-              </button>
-              <button onClick={saveAndAdvance}>Save review</button>
-              <span className="hint">{selected.size} selected</span>
-            </div>
-            <p className="hint">{character
-              ? "Select one straight-on, full-body A-pose image as the reference for the other angles."
-              : "Accepting images for every object starts 3D model generation and review."}</p>
-          </div>
-        )}
-      </section>
 
-      {!character && latest && !inReview && (canReviewModels || latest.models.length > 0 || latest.images.some((image) => image.models_discarded)) && (
-        <ModelReviewPanel key={latest.id} iteration={latest} reload={reload}
-          generatingModels={generatingModels} savingQuality={savingQuality} nextEntry={() => advanceReview(true)}
-          canReview={canReviewModels} />
-      )}
+        {step === "models" && (
+          <>
+            <section>
+              <div className="row">
+                <label>
+                  <span>3D model quality</span>
+                  <select value={modelQuality} disabled={savingQuality}
+                    onChange={(event) => void saveQuality(event.target.value as ModelQuality)}>
+                    <option value="auto">{qualityLabels.auto} ({qualityLabels[data.automatic_model_quality]})</option>
+                    <option value="low">Low · 5k triangles, 1K texture</option>
+                    <option value="standard">Standard · 20k triangles, 1K texture</option>
+                    <option value="high">High · 50k triangles, 2K texture</option>
+                  </select>
+                </label>
+                <span className="hint">Applies to new 3D runs.</span>
+              </div>
+              {progress}
+              {failure}
+              {entry.status === "images_accepted" && (
+                <p className="hint">3D generation starts when the other entries in this collection finish image review.</p>
+              )}
+            </section>
+            {latest && (canReviewModels || latest.models.length > 0 || latest.images.some((image) => image.models_discarded)) && (
+              <ModelReviewPanel key={latest.id} iteration={latest} reload={reload}
+                generatingModels={generatingModels} savingQuality={savingQuality} nextEntry={() => advanceReview(true)}
+                canReview={canReviewModels} />
+            )}
+          </>
+        )}
 
-      {history.length > 0 && (
-        <section>
-          <h2>History</h2>
-          {history.map((iteration) => (
-            <details key={iteration.id}>
-              <summary>
-                Iteration {iteration.number} · {iteration.images.filter((i) => i.selected).length} selected
-                {iteration.review_feedback && ` · “${iteration.review_feedback}”`}
-              </summary>
-              <IterationView iteration={iteration} />
-            </details>
-          ))}
-        </section>
-      )}
+        {(step === "rig" || step === "animations") && (
+          <>
+            {approvedFront && (
+              <img className="front-thumb" src={imageUrl(approvedFront.id)} alt="Approved front reference" />
+            )}
+            {progress}
+            {failure}
+            <CharacterPipeline key={`${entry.id}-${latest?.id ?? ""}-${step}`} entryId={entry.id} savedMode={entry.character_model_mode}
+              stage={step === "animations" ? "animations" : "rig"} locked={locked && step !== "animations"} outputs={data.character_outputs}
+              animations={entry.animations} reload={reload} advance={() => advanceReview()} />
+          </>
+        )}
+      </div>
+
+      {finished && <CollectionDialog conceptId={concept.id} conceptName={concept.name} onClose={() => setFinished(false)} />}
     </div>
   );
 }

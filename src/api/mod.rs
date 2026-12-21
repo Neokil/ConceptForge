@@ -77,6 +77,10 @@ pub fn router(state: AppStateRef) -> Router {
         )
         .route("/api/entries/{id}/accept", post(entries::accept))
         .route("/api/entries/{id}/reopen", post(entries::reopen))
+        .route(
+            "/api/entries/{id}/reopen-models",
+            post(entries::reopen_models),
+        )
         .route("/api/entries/{id}/open-folder", post(entries::open_folder))
         .route("/api/iterations/{id}/review", put(entries::review))
         .route("/api/jobs/retry-failed", post(entries::retry_failed_jobs))

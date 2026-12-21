@@ -64,6 +64,10 @@ Only allow access from your own machine in the firewall; neither service has aut
 
 Images, GLBs and metadata are written to `<output directory>/<concept>/<number>_<title>/`. The bundled workflow uses ComfyUI temporary previews instead of saving a second permanent copy. Modly also keeps its own output in its `ConceptForge` collection.
 
+## Guided entry page
+
+Each entry shows a timeline (objects: Images, 3D model; characters: Front reference, Model & rig, Animations) and only the controls for the current step. Click a finished step to go back to it, for example to change the images when a model does not generate cleanly. Approving a step starts the next one (a single-image character begins rigging as soon as its front reference is approved) and opens the next item waiting for review. When nothing is left in a collection, a dialog offers to continue with another collection that has open reviews.
+
 ## Character workflow
 
 ### Required nodes and models

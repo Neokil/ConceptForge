@@ -100,6 +100,24 @@ pub async fn finalize(
         .execute(&mut *tx)
         .await?;
 
+    // A single-image character goes straight on to modeling and rigging.
+    if entry.entry_type == crate::character::EntryType::Character
+        && entry.character_model_mode == crate::character::CharacterModelMode::SingleImage
+    {
+        crate::character::enqueue(
+            &mut tx,
+            entry.id,
+            iteration.id,
+            crate::character::NewOutput {
+                kind: crate::character::CharacterOutputKind::Rig,
+                name: "rig",
+                prompt: None,
+                mode: Some(entry.character_model_mode),
+                rig_id: None,
+            },
+        )
+        .await?;
+    }
     let queued = queue_ready_models(&mut tx, Some(concept.id)).await?;
     tx.commit().await?;
     for entry_id in queued {

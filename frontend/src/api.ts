@@ -76,6 +76,7 @@ export const api = {
   generateEntry: (id: number) => request<null>("POST", `/entries/${id}/generate`),
   acceptEntry: (id: number, review: AcceptReview) => request<null>("POST", `/entries/${id}/accept`, review),
   reopenEntry: (id: number) => request<null>("POST", `/entries/${id}/reopen`),
+  reopenModels: (id: number) => request<null>("POST", `/entries/${id}/reopen-models`),
   openFolder: (id: number) => request<null>("POST", `/entries/${id}/open-folder`),
   cancelJob: (id: number) => request<null>("POST", `/jobs/${id}/cancel`),
   retryFailedJobs: () => request<GenerateResult>("POST", "/jobs/retry-failed"),

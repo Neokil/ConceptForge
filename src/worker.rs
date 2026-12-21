@@ -1073,7 +1073,26 @@ async fn fail(state: &AppState, job: &Job, status: JobStatus, error: &str) -> Re
         .bind(job.iteration_id)
         .fetch_one(&mut *tx)
         .await?;
-    if job.idle_model_id.is_none() {
+    // A failed clip is shown on the clip itself; it must not block the other clips.
+    let clip_failure: bool = job.step == JobStep::Character
+        && sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM character_outputs WHERE job_id = ? AND kind = 'animation')",
+        )
+        .bind(job.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if clip_failure {
+        if let Some(entry) = db::entry(db, entry_id).await? {
+            let settled =
+                crate::character::settled_status(&mut tx, &entry, job.iteration_id, job.id).await?;
+            sqlx::query("UPDATE entries SET status = ?, updated_at = ? WHERE id = ?")
+                .bind(settled)
+                .bind(db::now())
+                .bind(entry_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    } else if job.idle_model_id.is_none() {
         sqlx::query("UPDATE entries SET status = 'failed', updated_at = ? WHERE id = ?")
             .bind(db::now())
             .bind(entry_id)

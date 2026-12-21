@@ -184,7 +184,30 @@ impl Modly {
         Ok(())
     }
 
+    /// Why Kimodo fell back to its preview, read from the metadata beside the output.
+    pub async fn kimodo_failure(&self, output: &str) -> Option<String> {
+        let dir = output.rsplit_once('/')?.0;
+        let bytes = self.fetch(&format!("{dir}/metadata.json")).await.ok()?;
+        let metadata: Value = serde_json::from_slice(&bytes).ok()?;
+        metadata["retarget_error_message"]
+            .as_str()
+            .or_else(|| metadata["fallback_reason"].as_str())
+            .map(str::to_owned)
+    }
+
     pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
+        let bytes = self.fetch(path).await?;
+        if bytes.len() < 20
+            || !bytes.starts_with(b"glTF\x02\0\0\0")
+            || u32::from_le_bytes(bytes[8..12].try_into()?) as usize != bytes.len()
+            || &bytes[16..20] != b"JSON"
+        {
+            bail!("Modly did not return a valid GLB 2.0 file");
+        }
+        Ok(bytes)
+    }
+
+    async fn fetch(&self, path: &str) -> Result<Vec<u8>> {
         let path = workspace_path(path)?;
         let mut url = reqwest::Url::parse(&self.base)?;
         {
@@ -205,13 +228,6 @@ impl Modly {
             .error_for_status()?
             .bytes()
             .await?;
-        if bytes.len() < 20
-            || !bytes.starts_with(b"glTF\x02\0\0\0")
-            || u32::from_le_bytes(bytes[8..12].try_into()?) as usize != bytes.len()
-            || &bytes[16..20] != b"JSON"
-        {
-            bail!("Modly did not return a valid GLB 2.0 file");
-        }
         Ok(bytes.to_vec())
     }
 }

@@ -145,3 +145,33 @@ nav a.service { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85
 .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--muted); }
 .dot.up { background: var(--ok); }
 .dot.down { background: var(--danger); }
+
+/* Guided entry steps */
+@keyframes step-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes dialog-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(108, 140, 255, 0.55); } 50% { box-shadow: 0 0 0 7px rgba(108, 140, 255, 0); } }
+.step-view { animation: step-in 0.28s ease both; }
+.timeline { display: flex; list-style: none; margin: 1.2rem 0; padding: 0; gap: 0; }
+.timeline-step { flex: 1; position: relative; min-width: 0; }
+.timeline-step + .timeline-step::before { content: ""; position: absolute; top: 0.95rem; right: 50%; width: 100%; height: 2px; background: var(--border); transition: background 0.4s; z-index: 0; }
+.timeline-step.done + .timeline-step::before, .timeline-step.current::before { background: var(--ok); }
+.timeline-step button.link, .timeline-item { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 0.35rem; width: 100%; color: var(--muted); }
+.timeline-step.current .timeline-item, .timeline-step.current button.link { color: var(--text); }
+.timeline-step button.link:hover .timeline-dot { border-color: var(--accent); }
+.timeline-dot { display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 50%; border: 2px solid var(--border); background: var(--bg); font-size: 0.85rem; transition: background 0.3s, border-color 0.3s, color 0.3s; }
+.timeline-step.done .timeline-dot { background: var(--ok); border-color: var(--ok); color: #fff; }
+.timeline-step.current .timeline-dot { border-color: var(--accent); color: var(--accent); }
+.timeline-dot.busy { animation: pulse 1.6s infinite; }
+.timeline-label { font-size: 0.85rem; text-align: center; }
+.front-thumb { height: 120px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 0.8rem; background: #000; }
+.failure { margin: 0.6rem 0; }
+.dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; z-index: 20; animation: step-in 0.2s ease both; }
+.dialog { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 1.4rem 1.6rem; max-width: 520px; animation: dialog-in 0.22s ease both; }
+.dialog h2 { margin-top: 0; }
+@media (prefers-reduced-motion: reduce) { .step-view, .dialog, .dialog-backdrop, .timeline-dot.busy { animation: none; } }
+.resolved-variants { grid-column: 1 / -1; }
+.resolved-variants > summary { margin-bottom: 0.6rem; }
+.clip > summary { padding: 0.3rem 0; }
+.clip-working > summary { color: var(--accent); }
+.clip-failed > summary { color: var(--danger); }
+.clip-approved > summary { color: var(--ok); }

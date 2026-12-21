@@ -11,14 +11,15 @@ import { TextureEditor } from "./TextureEditor";
 
 const angles: CharacterAngle[] = ["right", "back", "left"];
 
-export function CharacterPipeline({ entryId, savedMode, frontApproved, locked, outputs, animations, reload }: {
+export function CharacterPipeline({ entryId, savedMode, stage, locked, outputs, animations, reload, advance }: {
   entryId: number;
   savedMode: CharacterModelMode;
-  frontApproved: boolean;
+  stage: "rig" | "animations";
   locked: boolean;
   outputs: CharacterOutput[];
   animations: RequiredAnimation[];
   reload: () => void;
+  advance: () => Promise<void>;
 }) {
   const [mode, setMode] = useState(savedMode);
   const [busy, setBusy] = useState(false);
@@ -31,14 +32,28 @@ export function CharacterPipeline({ entryId, savedMode, frontApproved, locked, o
     try {
       await execute();
       reload();
+      return true;
     } catch (error) {
       setError((error as Error).message);
+      return false;
     } finally {
       setBusy(false);
     }
   };
   const generate = (input: GenerateCharacter) => act(() => api.generateCharacter(entryId, input));
-  const approve = (id: number, approved: boolean) => act(() => api.approveCharacterOutput(id, approved));
+  const approve = async (id: number, approved: boolean) => {
+    if (!(await act(() => api.approveCharacterOutput(id, approved))) || !approved) return;
+    const output = outputs.find((candidate) => candidate.id === id);
+    const finished = output?.kind === "animation" && animations.every((clip) =>
+      clip.name === output.name || outputs.some((other) => other.kind === "animation" && other.approved
+        && other.rig_id === output.rig_id && other.name === clip.name && other.prompt === clip.prompt));
+    if (output?.kind !== "rig" && !finished) return;
+    try {
+      await advance();
+    } catch (failure) {
+      setError((failure as Error).message);
+    }
+  };
   const rigs = outputs.filter((output) => output.kind === "rig" && output.filename);
   const activeRig = rigs.find((output) => output.approved);
   const blocked = locked || busy;
@@ -46,40 +61,47 @@ export function CharacterPipeline({ entryId, savedMode, frontApproved, locked, o
 
   return (
     <section>
-      <h2>Character model</h2>
       <ErrorText error={error} />
-      {frontApproved ? (
-        <>
-          {activeRig && (
-            <section>
-              <h2>Animation review</h2>
-              {animations.length === 0 && <p className="hint">No animation clips are required for this character.</p>}
-              {animations.map(({ name, prompt }) => (
-                <details key={name}>
-                  <summary>{name}{outputs.some((output) =>
-                    output.kind === "animation" && output.rig_id === activeRig.id &&
-                    output.name === name && output.prompt === prompt && output.approved) ? " · approved" : ""}</summary>
+      {stage === "animations" ? (
+        activeRig && (
+          <>
+            {animations.length === 0 && <p className="hint">No animation clips are required for this character.</p>}
+            {animations.map(({ name, prompt }) => {
+              const attempts = outputs.filter((output) =>
+                output.kind === "animation" && output.rig_id === activeRig.id &&
+                output.name === name && output.prompt === prompt);
+              const versions = attempts.filter((output) => output.filename);
+              const approved = versions.some((output) => output.approved);
+              const latestAttempt = attempts[0];
+              const working = latestAttempt?.job_status === "queued" || latestAttempt?.job_status === "running";
+              const failed = latestAttempt && (latestAttempt.job_status === "failed" || latestAttempt.job_status === "cancelled");
+              const state = approved ? "approved" : working ? (latestAttempt.job_status === "running" ? "generating…" : "queued")
+                : failed ? "failed" : versions.length ? "ready for review" : "not generated";
+              return (
+                <details key={name} className={`clip clip-${failed ? "failed" : working ? "working" : approved ? "approved" : "ready"}`}
+                  open={!approved && (versions.length > 0 || !!failed)}>
+                  <summary>{name} · {state}</summary>
                   <p>{prompt}</p>
-                  <ArtifactReview versions={outputs.filter((output) =>
-                    output.kind === "animation" && output.rig_id === activeRig.id &&
-                    output.name === name && output.prompt === prompt && output.filename)}
-                    approve={approve} disabled={blocked} />
-                  <button disabled={blocked} onClick={() => void generate({ kind: "animation", name })}>Generate clip</button>
+                  {failed && <p className="error">{latestAttempt.job_status === "cancelled" ? "Cancelled" : latestAttempt.job_error ?? "Generation failed"}</p>}
+                  <ArtifactReview versions={versions} approve={approve} disabled={busy} />
+                  <button disabled={busy || working} onClick={() => void generate({ kind: "animation", name })}>
+                    {versions.length || failed ? "Regenerate clip" : "Generate clip"}
+                  </button>
                 </details>
-              ))}
-            </section>
-          )}
-          <section>
-            <h2>Rig</h2>
-            <div className="row">
-              <button className="primary" disabled={blocked || !canBuild} onClick={() => void generate({ kind: "rig" })}>
-                {mode === "single_image" ? "Generate rig from front image" : "Generate rig from approved views"}
-              </button>
-            </div>
-            <ArtifactReview versions={rigs} approve={approve} disabled={blocked} editable reload={reload} />
-          </section>
-          <section>
-            <h2>Modeling input</h2>
+              );
+            })}
+          </>
+        )
+      ) : (
+        <>
+          <div className="row">
+            <button className="primary" disabled={blocked || !canBuild} onClick={() => void generate({ kind: "rig" })}>
+              {rigs.length ? "Regenerate rig" : mode === "single_image" ? "Generate rig from front image" : "Generate rig from approved views"}
+            </button>
+          </div>
+          <ArtifactReview versions={rigs} approve={approve} disabled={blocked} editable reload={reload} />
+          <details>
+            <summary>Modeling input · {mode === "single_image" ? "single image" : "multiple images"}</summary>
             <label className="wide-input">
               <span>Pixal3D input mode</span>
               <select value={mode} disabled={busy} onChange={(event) => {
@@ -111,9 +133,9 @@ export function CharacterPipeline({ entryId, savedMode, frontApproved, locked, o
                 </div>
               </>
             )}
-          </section>
+          </details>
         </>
-      ) : <p className="hint">Approve a front reference before generating a character model.</p>}
+      )}
     </section>
   );
 }

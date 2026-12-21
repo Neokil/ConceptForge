@@ -46,7 +46,7 @@ class Companion:
             raise ValueError("mesh must be a ConceptForge GLB in the Modly workspace")
         return absolute
 
-    def status(self, key, mesh=None, attempt=0):
+    def status(self, key, mesh=None, attempt=0, params=None):
         with self.lock:
             run = self.runs.get(key)
             marker = self.directory("jobs") / (key + ".json")
@@ -58,16 +58,16 @@ class Companion:
                 raise ValueError("request ID already refers to another input mesh")
             if run is None or (run["status"] == "error" and attempt > run["attempt"]):
                 run = self.runs[key] = dict(status="running", progress=0, mesh=str(mesh), attempt=attempt)
-                threading.Thread(target=self.rig, args=(run, marker, mesh), daemon=True).start()
+                threading.Thread(target=self.rig, args=(run, marker, mesh, params or {}), daemon=True).start()
             return dict(run)
 
-    def rig(self, run, marker, mesh):
+    def rig(self, run, marker, mesh, options):
         try:
             with self.gpu:
                 payload = {
                     "input": {"filePath": str(mesh), "nodeId": "rig-mesh"},
                     "workspaceDir": str(self.workspace),
-                    "params": {"metadata_mode": "auto"},
+                    "params": {"metadata_mode": options.get("metadata_mode", "auto"), **({"generation_profile": options["generation_profile"]} if "generation_profile" in options else {})},
                 }
                 with subprocess.Popen(
                     [str(self.python), "-u", str(self.processor)],
@@ -182,7 +182,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(request, dict) or type(request.get("attempt")) is not int or request["attempt"] < 0:
                 raise ValueError("invalid rig request")
             mesh = self.server.companion.workspace_mesh(request.get("mesh"))
-            self.reply(200, self.server.companion.status(match[1], mesh, request["attempt"]))
+            options = {}
+            for name, allowed in (("generation_profile", ("articulationxl", "vroid")), ("metadata_mode", ("auto", "legacy", "humanoid"))):
+                if name in request:
+                    if request[name] not in allowed:
+                        raise ValueError(f"invalid {name}")
+                    options[name] = request[name]
+            self.reply(200, self.server.companion.status(match[1], mesh, request["attempt"], options))
         except (ValueError, OSError) as error:
             self.reply(400, {"error": str(error)})
 
