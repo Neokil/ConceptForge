@@ -311,6 +311,7 @@ pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
             "seed": image.seed,
             "status": image.status,
             "model_review_feedback": image.model_review_feedback,
+            "models_discarded": image.models_discarded,
             "models": models.iter().filter(|model| model.image_id == image.id).map(|model| json!({
                 "number": model.number,
                 "filename": model.filename,

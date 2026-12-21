@@ -345,8 +345,13 @@ async fn models_step(
         sqlx::query(
             "INSERT INTO model_revisions (image_id, number, created_at)
              SELECT img.id, 1, ? FROM images img WHERE img.iteration_id = ? AND img.selected
-             AND img.status = 'done' AND NOT EXISTS (SELECT 1 FROM model_revisions WHERE image_id = img.id)",
-        ).bind(db::now()).bind(iteration.id).execute(db).await?;
+             AND img.status = 'done' AND NOT img.models_discarded
+             AND NOT EXISTS (SELECT 1 FROM model_revisions WHERE image_id = img.id)",
+        )
+        .bind(db::now())
+        .bind(iteration.id)
+        .execute(db)
+        .await?;
     }
     let models = db::models_of(db, iteration.id).await?;
     let idle_image = job
@@ -357,6 +362,7 @@ async fn models_step(
         .into_iter()
         .filter(|image| {
             image.selected
+                && !image.models_discarded
                 && image.status == ImageStatus::Done
                 && idle_image.is_none_or(|id| image.id == id)
         })
@@ -464,7 +470,9 @@ async fn models_step(
         let path = dir.join(&model_filename);
         output::write_atomic(&path, &bytes)?;
         let saved = sqlx::query(
-            "UPDATE model_revisions SET filename = ? WHERE id = ? AND (
+            "UPDATE model_revisions SET filename = ? WHERE id = ?
+             AND EXISTS (SELECT 1 FROM images img WHERE img.id = model_revisions.image_id AND NOT img.models_discarded)
+             AND (
                  NOT ? OR NOT EXISTS (SELECT 1 FROM model_revisions m WHERE m.image_id = ? AND m.approved))",
         )
             .bind(&model_filename)

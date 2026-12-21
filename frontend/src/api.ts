@@ -76,6 +76,7 @@ export const api = {
   cancelJob: (id: number) => request<null>("POST", `/jobs/${id}/cancel`),
   retryFailedJobs: () => request<GenerateResult>("POST", "/jobs/retry-failed"),
   approveModels: (imageId: number, review: ApproveModels) => request<null>("POST", `/images/${imageId}/approve-models`, review),
+  discardModels: (imageId: number) => request<null>("POST", `/images/${imageId}/discard-models`),
   saveModelReview: (imageId: number, review: ModelReview) => request<null>("PUT", `/images/${imageId}/model-review`, review),
   regenerateModel: (id: number, review: RegenerateModel) => request<null>("POST", `/models/${id}/regenerate`, review),
   saveReview: (iterationId: number, review: Review) => request<null>("PUT", `/iterations/${iterationId}/review`, review),

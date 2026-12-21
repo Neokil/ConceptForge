@@ -16,8 +16,11 @@ export function ModelReviewPanel({
   savingQuality: boolean;
   nextEntry: () => Promise<void>; reload: () => void;
 }) {
-  const [imageId, setImageId] = useState<number>();
-  const section = useRef<HTMLElement>(null);
+  const gallery = useRef<HTMLDivElement>(null);
+  const [comparison, setComparison] = useState<Comparison>();
+  const [viewerError, setViewerError] = useState<string | null>(null);
+  const [hasTextures, setHasTextures] = useState(false);
+  const [textured, setTextured] = useState(true);
   const groups = iteration.images.filter((image) => image.selected).map((image) => {
     const revisions = iteration.models.filter((model) => model.image_id === image.id);
     const completed = revisions.filter((model) => model.filename);
@@ -25,61 +28,10 @@ export function ModelReviewPanel({
     const latestRegular = revisions.find((model) => !model.idle);
     return {
       image, completed, approved,
-      ready: canReview && !approved && completed.length > 0 && (!generatingModels || !!latestRegular?.filename),
+      ready: canReview && !approved && !image.models_discarded && (!generatingModels || !!latestRegular?.filename),
     };
   });
-  const current = groups.find(({ image }) => image.id === imageId)
-    ?? groups.find((group) => group.ready) ?? groups[0];
-  if (!current) return null;
-
-  const advance = async () => {
-    const other = groups.filter((group) => group.ready && group.image.id !== current.image.id);
-    const next = other.find((group) => group.image.variant > current.image.variant) ?? other[0];
-    if (next) {
-      setImageId(next.image.id);
-      reload();
-      section.current?.scrollIntoView({ block: "start" });
-    } else {
-      await nextEntry();
-    }
-  };
-
-  return (
-    <section className="model-review" ref={section}>
-      <h2>3D models</h2>
-      <div className="row">
-        <label>
-          <span>Selected image</span>
-          <select value={current.image.id} onChange={(event) => setImageId(Number(event.target.value))}>
-            {groups.map(({ image, approved }) => (
-              <option key={image.id} value={image.id}>
-                Variant {image.variant}{approved ? " · approved" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        <a href={imageUrl(current.image.id)} target="_blank" rel="noreferrer">Open selected image</a>
-      </div>
-      <ModelReviewGroup key={current.image.id} image={current.image} models={current.completed}
-        canReview={current.ready} canRegenerate={!generatingModels} savingQuality={savingQuality} advance={advance} />
-    </section>
-  );
-}
-
-function ModelReviewGroup({ image, models, canReview, canRegenerate, savingQuality, advance }: {
-  image: Image; models: ModelRevision[]; canReview: boolean; canRegenerate: boolean;
-  savingQuality: boolean;
-  advance: () => Promise<void>;
-}) {
-  const gallery = useRef<HTMLDivElement>(null);
-  const [comparison, setComparison] = useState<Comparison>();
-  const [viewerError, setViewerError] = useState<string | null>(null);
-  const [texturedModels, setTexturedModels] = useState<Set<number>>(new Set());
-  const [textured, setTextured] = useState(true);
-  const [selected, setSelected] = useState(() => new Set(models.filter((model) => model.review_selected).map((model) => model.id)));
-  const [feedback, setFeedback] = useState(image.model_review_feedback ?? "");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const hasModels = groups.some(({ image, completed }) => !image.models_discarded && completed.length > 0);
 
   useEffect(() => {
     let active = true;
@@ -97,38 +49,30 @@ function ModelReviewGroup({ image, models, canReview, canRegenerate, savingQuali
     };
   }, []);
 
-  const reportTexture = useCallback((id: number, hasTexture: boolean) => {
-    if (hasTexture) setTexturedModels((previous) => new Set(previous).add(id));
+  const reportTexture = useCallback((available: boolean) => {
+    if (available) setHasTextures(true);
   }, []);
-  const marked = models.filter((model) => selected.has(model.id));
-  const baseline = marked[0] ?? models[0];
-  const toggle = (id: number) => {
-    if (!canReview || busy) return;
-    setSelected((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-  const saveAndAdvance = (request?: () => Promise<unknown>) => action(setError, async () => {
-    setBusy(true);
-    try {
-      await api.saveModelReview(image.id, { model_ids: marked.map((model) => model.id), feedback });
-      await request?.();
-      await advance();
-    } finally {
-      setBusy(false);
+  if (groups.length === 0) return null;
+
+  const advance = async (current: Image) => {
+    const other = groups.filter((group) => group.ready && group.image.id !== current.id);
+    const next = other.find((group) => group.image.variant > current.variant) ?? other[0];
+    if (next) {
+      reload();
+      document.getElementById(`model-variant-${next.image.id}`)?.scrollIntoView({ block: "nearest" });
+    } else {
+      await nextEntry();
     }
-  });
+  };
 
   return (
-    <>
-      {models.length > 0 && (
+    <section className="model-review">
+      <h2>3D models</h2>
+      {hasModels && (
         <div className="row model-view-controls">
           <button disabled={!comparison} onClick={() => comparison?.rotateQuarterTurn()}>Rotate all 90°</button>
           <button disabled={!comparison} onClick={() => comparison?.resetCamera()}>Reset view</button>
-          {models.some((model) => texturedModels.has(model.id)) && (
+          {hasTextures && (
             <label className="filter-toggle">
               <input type="checkbox" checked={textured} onChange={(event) => {
                 setTextured(event.target.checked);
@@ -141,39 +85,106 @@ function ModelReviewGroup({ image, models, canReview, canRegenerate, savingQuali
         </div>
       )}
       <ErrorText error={viewerError} />
-      <div className="gallery model-gallery" ref={gallery}>
+      <div className="gallery model-gallery model-variants" ref={gallery}>
+        {groups.map(({ image, completed, approved, ready }) => (
+          <div className="card" id={`model-variant-${image.id}`} key={image.id}>
+            <h3>Image {image.variant}</h3>
+            <div className="row">
+              <a href={imageUrl(image.id)} target="_blank" rel="noreferrer">Open source image</a>
+              {approved && <span className="badge badge-accepted">Approved</span>}
+              {image.models_discarded && <span className="badge badge-pending">Models discarded</span>}
+            </div>
+            {!image.models_discarded && (
+              <ModelReviewGroup image={image} models={completed} comparison={comparison} reportTexture={reportTexture}
+                canReview={ready} canRegenerate={!generatingModels} savingQuality={savingQuality} advance={() => advance(image)} />
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ModelReviewGroup({ image, models, comparison, reportTexture, canReview, canRegenerate, savingQuality, advance }: {
+  image: Image; models: ModelRevision[]; canReview: boolean; canRegenerate: boolean;
+  comparison: Comparison | undefined;
+  reportTexture: (available: boolean) => void;
+  savingQuality: boolean;
+  advance: () => Promise<void>;
+}) {
+  const [selected, setSelected] = useState(() => models.find((model) => model.review_selected)?.id);
+  const [feedback, setFeedback] = useState(image.model_review_feedback ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const marked = models.length === 1 ? models[0] : models.find((model) => model.id === selected);
+  const baseline = marked ?? models[0];
+  const toggle = (id: number) => {
+    if (!canReview || busy) return;
+    setSelected(id);
+  };
+  const saveAndAdvance = (request?: () => Promise<unknown>) => action(setError, async () => {
+    setBusy(true);
+    try {
+      await api.saveModelReview(image.id, { model_ids: marked ? [marked.id] : [], feedback });
+      await request?.();
+      await advance();
+    } finally {
+      setBusy(false);
+    }
+  });
+  const discard = action(setError, async () => {
+    if (!confirm(`Discard all models for image ${image.variant}? The source image and files will be kept, and this image won't generate more models.`)) return;
+    setBusy(true);
+    try {
+      await api.discardModels(image.id);
+      await advance();
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  return (
+    <>
+      <div className="gallery model-versions">
         {models.map((model) => (
           <ModelCard key={model.id} model={model} comparison={comparison}
-            selectable={canReview && !busy} selected={canReview && selected.has(model.id)}
+            selectable={canReview && !busy && models.length > 1} selected={canReview && marked?.id === model.id}
             toggle={() => toggle(model.id)} reportTexture={reportTexture} />
         ))}
       </div>
       {models.length === 0 && <p className="hint">A model for this image is not ready yet.</p>}
-      {canReview && baseline && (
+      {canReview && (
         <div className="review">
-          <label>
+          {baseline && <label>
             <span>Model comment (optional)</span>
             <textarea value={feedback} maxLength={4000 - groundFeedback.length - 1} rows={3}
               onChange={(event) => setFeedback(event.target.value)} />
-          </label>
+          </label>}
           <div className="row">
-            <button className="primary" disabled={busy || marked.length === 0}
-              onClick={saveAndAdvance(() => api.approveModels(image.id, { model_ids: marked.map((model) => model.id) }))}>
-              Approve selected
-            </button>
-            <button disabled={busy || !canRegenerate || savingQuality}
-              onClick={saveAndAdvance(() => api.regenerateModel(baseline.id, { feedback }))}>Regenerate</button>
-            <button disabled={busy || !canRegenerate || savingQuality} onClick={saveAndAdvance(() => api.regenerateModel(baseline.id, {
-              feedback: `${groundFeedback} ${feedback.trim()}`.trim(),
-            }))}>Regenerate without ground</button>
-            <button disabled={busy} onClick={saveAndAdvance()}>Save comment</button>
-            <span className="hint">{marked.length} selected</span>
+            {baseline && <button className="primary" disabled={busy || !marked}
+              onClick={saveAndAdvance(() => api.approveModels(image.id, { model_ids: [marked!.id] }))}>
+              {models.length === 1 ? "Approve model" : "Approve selected"}
+            </button>}
+            <button disabled={busy} onClick={discard}>Discard models for this image</button>
           </div>
-          <p className="hint">
-            {canRegenerate
-              ? `Regeneration uses version ${baseline.number} as its starting point. Add a comment to generate a revised reference.`
-              : "You can approve or save a comment while another version is generating for this entry."}
-          </p>
+          {baseline && (
+            <>
+              <div className="row">
+                <button disabled={busy || !canRegenerate || savingQuality}
+                  onClick={saveAndAdvance(() => api.regenerateModel(baseline.id, { feedback }))}>Regenerate</button>
+                <button disabled={busy || !canRegenerate || savingQuality} onClick={saveAndAdvance(() => api.regenerateModel(baseline.id, {
+                  feedback: `${groundFeedback} ${feedback.trim()}`.trim(),
+                }))}>Regenerate without ground</button>
+                <button disabled={busy} onClick={saveAndAdvance()}>Save comment</button>
+              </div>
+              <p className="hint">
+                {canRegenerate
+                  ? `Regeneration starts from version ${baseline.number}. Add a comment to generate a revised reference.`
+                  : "You can review this image while another model is generating."}
+              </p>
+            </>
+          )}
         </div>
       )}
       {!canReview && image.model_review_feedback && <p>Model comment: {image.model_review_feedback}</p>}
@@ -184,7 +195,7 @@ function ModelReviewGroup({ image, models, canReview, canRegenerate, savingQuali
 
 function ModelCard({ model, comparison, selected, selectable, toggle, reportTexture }: {
   model: ModelRevision; comparison: Comparison | undefined; selected: boolean; selectable: boolean;
-  toggle: () => void; reportTexture: (id: number, hasTexture: boolean) => void;
+  toggle: () => void; reportTexture: (hasTexture: boolean) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<{ x: number; y: number } | null>(null);
@@ -193,7 +204,7 @@ function ModelCard({ model, comparison, selected, selectable, toggle, reportText
     if (!viewport.current || !comparison) return;
     return comparison.add(viewport.current, modelUrl(model.id), (available) => {
       setStatus("ready");
-      reportTexture(model.id, available);
+      reportTexture(available);
     }, () => setStatus("error"));
   }, [comparison, model.id, reportTexture]);
 
@@ -204,14 +215,14 @@ function ModelCard({ model, comparison, selected, selectable, toggle, reportText
         onClick={(event) => {
           const start = pointer.current;
           pointer.current = null;
-          if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6) toggle();
+          if (selectable && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6) toggle();
         }}>
         {status !== "ready" && <div className="placeholder">{status === "loading" ? "Loading 3D preview…" : "Preview unavailable"}</div>}
       </div>
       <figcaption>
         {selectable ? (
           <label className="filter-toggle">
-            <input type="checkbox" checked={selected} onChange={toggle} />
+            <input type="radio" name={`model-version-${model.image_id}`} checked={selected} onChange={toggle} />
             Version {model.number}
           </label>
         ) : <span>Version {model.number}{model.approved ? " · approved" : ""}</span>}

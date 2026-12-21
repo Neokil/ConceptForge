@@ -154,6 +154,7 @@ pub struct Image {
     pub status: ImageStatus,
     pub selected: bool,
     pub model_review_feedback: Option<String>,
+    pub models_discarded: bool,
     pub created_at: String,
 }
 

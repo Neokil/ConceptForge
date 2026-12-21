@@ -65,6 +65,7 @@ export function EntryPage({ id }: { id: number }) {
   const generatingExtra = !!job?.idle_model_id && (job.status === "queued" || job.status === "running");
   const locked = entry.status === "generating" || generatingExtra;
   const generatingModels = entry.status === "generating" && job?.step === "models";
+  const canReviewModels = entry.status === "model_review" || generatingModels || (entry.status === "failed" && job?.step === "models");
 
   const advanceReview = async (modelsOnly = false) => {
     try {
@@ -342,10 +343,10 @@ export function EntryPage({ id }: { id: number }) {
           locked={locked} outputs={data.character_outputs} animations={entry.animations} reload={reload} />
       )}
 
-      {latest && !inReview && latest.models.length > 0 && (
+      {!character && latest && !inReview && (canReviewModels || latest.models.length > 0 || latest.images.some((image) => image.models_discarded)) && (
         <ModelReviewPanel key={latest.id} iteration={latest} reload={reload}
           generatingModels={generatingModels} savingQuality={savingQuality} nextEntry={() => advanceReview(true)}
-          canReview={entry.status === "model_review" || generatingModels || (entry.status === "failed" && job?.step === "models")} />
+          canReview={canReviewModels} />
       )}
 
       {history.length > 0 && (

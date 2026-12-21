@@ -44,7 +44,8 @@ async fn review_image(
     let (entry_id, iteration_id, status): (i64, i64, EntryStatus) = sqlx::query_as(
         "SELECT e.id, i.id, e.status FROM images img JOIN iterations i ON i.id = img.iteration_id
          JOIN entries e ON e.id = i.entry_id
-         WHERE img.id = ? AND img.selected AND img.status = 'done'
+         WHERE img.id = ? AND img.selected AND img.status = 'done' AND NOT img.models_discarded
+         AND e.entry_type = 'object'
          AND i.number = (SELECT MAX(number) FROM iterations WHERE entry_id = e.id)",
     )
     .bind(image_id)
@@ -223,6 +224,23 @@ pub async fn approve_many(
     approve_versions(&state, Some(image_id), request.model_ids).await
 }
 
+pub async fn discard(
+    State(state): State<AppStateRef>,
+    Path(image_id): Path<i64>,
+) -> ApiResult<Json<()>> {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let (entry_id, iteration_id, status) = review_image(&mut tx, image_id).await?;
+    sqlx::query("UPDATE images SET models_discarded = 1 WHERE id = ?")
+        .bind(image_id)
+        .execute(&mut *tx)
+        .await?;
+    finish_review(&mut tx, entry_id, iteration_id, status).await?;
+    tx.commit().await?;
+    generation::write_metadata(&state, iteration_id).await?;
+    state.emit(entry_id).await;
+    Ok(Json(()))
+}
+
 async fn approve_versions(
     state: &AppStateRef,
     image_id: Option<i64>,
@@ -232,46 +250,60 @@ async fn approve_versions(
     let first = *ids
         .first()
         .ok_or_else(|| ApiError::bad_request("select at least one model version"))?;
+    if ids.len() != 1 {
+        return Err(ApiError::bad_request("select one model version per image"));
+    }
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let (model, entry_id, iteration_id, _) = review_target(&mut tx, first).await?;
+    let (model, entry_id, iteration_id, status) = review_target(&mut tx, first).await?;
     if image_id.is_some_and(|id| id != model.image_id) {
         return Err(ApiError::bad_request(
             "all model versions must belong to the selected image",
         ));
     }
-    for id in ids {
-        let updated = sqlx::query(
-            "UPDATE model_revisions SET approved = 1 WHERE id = ? AND image_id = ? AND filename IS NOT NULL",
-        )
-        .bind(id)
-        .bind(model.image_id)
+    sqlx::query("UPDATE model_revisions SET approved = 1 WHERE id = ?")
+        .bind(model.id)
         .execute(&mut *tx)
         .await?;
-        if updated.rows_affected() != 1 {
-            return Err(ApiError::bad_request(
-                "all model versions must be ready and belong to the selected image",
-            ));
-        }
-    }
-    let complete: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT 1 FROM images img WHERE img.iteration_id = ? AND img.selected
-         AND img.status = 'done' AND NOT EXISTS (
-             SELECT 1 FROM model_revisions m WHERE m.image_id = img.id AND m.approved))",
+    finish_review(&mut tx, entry_id, iteration_id, status).await?;
+    tx.commit().await?;
+    generation::write_metadata(state, iteration_id).await?;
+    state.emit(entry_id).await;
+    Ok(Json(()))
+}
+
+async fn finish_review(
+    tx: &mut sqlx::SqliteConnection,
+    entry_id: i64,
+    iteration_id: i64,
+    status: EntryStatus,
+) -> sqlx::Result<()> {
+    let (remaining, missing_models): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE NOT EXISTS (
+             SELECT 1 FROM model_revisions m WHERE m.image_id = img.id AND m.filename IS NOT NULL
+         ))
+         FROM images img WHERE img.iteration_id = ? AND img.selected AND img.status = 'done'
+           AND NOT img.models_discarded AND NOT EXISTS (
+               SELECT 1 FROM model_revisions m WHERE m.image_id = img.id AND m.approved)",
     )
     .bind(iteration_id)
     .fetch_one(&mut *tx)
     .await?;
-    if complete {
-        sqlx::query("UPDATE entries SET status = 'accepted', updated_at = ? WHERE id = ?")
+    let next = if remaining == 0 {
+        EntryStatus::Accepted
+    } else if status == EntryStatus::Failed && missing_models == 0 {
+        EntryStatus::ModelReview
+    } else {
+        status
+    };
+    if next != status {
+        sqlx::query("UPDATE entries SET status = ?, updated_at = ? WHERE id = ?")
+            .bind(next)
             .bind(db::now())
             .bind(entry_id)
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
-    generation::write_metadata(state, iteration_id).await?;
-    state.emit(entry_id).await;
-    Ok(Json(()))
+    Ok(())
 }
 
 pub async fn preview(State(state): State<AppStateRef>, Path(id): Path<i64>) -> ApiResult<Response> {
@@ -286,9 +318,15 @@ pub async fn reference(
 }
 
 pub(super) async fn latest(state: &AppStateRef, image_id: i64) -> ApiResult<Response> {
-    let id = sqlx::query_scalar("SELECT id FROM model_revisions WHERE image_id = ? AND filename IS NOT NULL ORDER BY approved DESC, number DESC LIMIT 1")
-        .bind(image_id).fetch_optional(&state.db).await?
-        .ok_or_else(|| ApiError::not_found("model"))?;
+    let id = sqlx::query_scalar(
+        "SELECT m.id FROM model_revisions m JOIN images img ON img.id=m.image_id
+         WHERE img.id = ? AND NOT img.models_discarded AND m.filename IS NOT NULL
+         ORDER BY m.approved DESC, m.number DESC LIMIT 1",
+    )
+    .bind(image_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("model"))?;
     file(state, id, true).await
 }
 

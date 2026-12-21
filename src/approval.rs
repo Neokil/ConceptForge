@@ -90,6 +90,7 @@ pub async fn finalize(
     sqlx::query(
         "UPDATE entries SET status = CASE WHEN EXISTS (
              SELECT 1 FROM images img WHERE img.iteration_id = ? AND img.selected AND img.status = 'done'
+             AND NOT img.models_discarded
              AND NOT EXISTS (SELECT 1 FROM model_revisions m WHERE m.image_id = img.id AND m.approved)
          ) THEN 'images_accepted' ELSE 'accepted' END, updated_at = ? WHERE id = ?",
     )
@@ -125,7 +126,7 @@ pub async fn queue_ready_models(
                            ), '') = 'models'))
            AND i.number = (SELECT MAX(number) FROM iterations WHERE entry_id = e.id)
            AND EXISTS (SELECT 1 FROM images img WHERE img.iteration_id = i.id AND img.selected
-                       AND img.status = 'done' AND NOT EXISTS (
+                        AND img.status = 'done' AND NOT img.models_discarded AND NOT EXISTS (
                            SELECT 1 FROM model_revisions m WHERE m.image_id = img.id AND m.approved))
          ORDER BY e.concept_id, e.number",
     )

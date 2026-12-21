@@ -67,6 +67,7 @@ pub fn router(state: AppStateRef) -> Router {
         .route("/api/images/{id}", get(entries::image))
         .route("/api/images/{id}/model", get(entries::model))
         .route("/api/images/{id}/model-review", put(models::save_review))
+        .route("/api/images/{id}/discard-models", post(models::discard))
         .route(
             "/api/images/{id}/approve-models",
             post(models::approve_many),

@@ -1,0 +1,1 @@
+ALTER TABLE images ADD COLUMN models_discarded BOOLEAN NOT NULL DEFAULT 0;

@@ -12,7 +12,7 @@ pub async fn enqueue(db: &sqlx::SqlitePool) -> Result<bool> {
                  ORDER BY r.number DESC LIMIT 1)
          FROM entries e JOIN iterations i ON i.entry_id = e.id
          JOIN images img ON img.iteration_id = i.id JOIN model_revisions m ON m.image_id = img.id
-         WHERE e.status = 'model_review' AND img.selected AND img.status = 'done'
+         WHERE e.status = 'model_review' AND img.selected AND img.status = 'done' AND NOT img.models_discarded
            AND i.number = (SELECT MAX(number) FROM iterations WHERE entry_id = e.id)
            AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))
          GROUP BY img.id
@@ -73,9 +73,11 @@ mod tests {
              INSERT INTO images (id, iteration_id, variant, filename, seed, status, selected, created_at)
                   VALUES (1, 1, 1, 'a.png', 0, 'done', 1, ''),
                          (2, 1, 2, 'b.png', 0, 'done', 1, ''),
-                         (3, 1, 3, 'c.png', 0, 'done', 1, '');
+                         (3, 1, 3, 'c.png', 0, 'done', 1, ''),
+                         (4, 1, 4, 'd.png', 0, 'done', 1, '');
+             UPDATE images SET models_discarded = 1 WHERE id = 4;
              INSERT INTO model_revisions (image_id, number, filename, approved, created_at)
-                  VALUES (1, 1, 'a.glb', 0, ''), (2, 1, 'b.glb', 0, ''), (3, 1, 'c.glb', 1, '');
+                   VALUES (1, 1, 'a.glb', 0, ''), (2, 1, 'b.glb', 0, ''), (3, 1, 'c.glb', 1, ''), (4, 1, 'd.glb', 0, '');
              INSERT INTO jobs (iteration_id, status, step, created_at, updated_at)
                   VALUES (1, 'queued', 'images', '', '');",
         )
