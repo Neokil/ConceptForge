@@ -584,6 +584,50 @@ pub async fn retry_failed_jobs(
             Err(error) => result.errors.push(format!("{title}: {error:#}")),
         }
     }
+    for (entry_id, iteration_id, rig_id, name, prompt) in
+        character::failed_clips(&state.db, None).await?
+    {
+        let queued = async {
+            let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+            let entry: Option<Entry> = sqlx::query_as("SELECT * FROM entries WHERE id = ?")
+                .bind(entry_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let Some(entry) = entry.filter(|entry| {
+                entry
+                    .animations
+                    .iter()
+                    .any(|clip| clip.name == name && clip.prompt == prompt)
+            }) else {
+                return Ok::<_, sqlx::Error>(None);
+            };
+            character::enqueue(
+                &mut tx,
+                entry_id,
+                iteration_id,
+                character::NewOutput {
+                    kind: character::CharacterOutputKind::Animation,
+                    name: &name,
+                    prompt: Some(&prompt),
+                    mode: None,
+                    rig_id: Some(rig_id),
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(Some(entry.title))
+        }
+        .await;
+        match queued {
+            Ok(Some(_)) => {
+                result.started += 1;
+                state.emit(entry_id).await;
+                state.wake.notify_one();
+            }
+            Ok(None) => {}
+            Err(error) => result.errors.push(format!("{name}: {error}")),
+        }
+    }
     Ok(Json(result))
 }
 

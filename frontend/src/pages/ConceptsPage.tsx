@@ -15,7 +15,7 @@ const conceptStatuses = {
 };
 
 function conceptStatus(counts: StatusCounts) {
-  if (counts.failed > 0) return "failed";
+  if (counts.failed > 0 || counts.failed_clips > 0) return "failed";
   if (counts.generating > 0) return "generating";
   if (counts.review + counts.model_review > 0) return "review";
   if (counts.total > 0 && counts.accepted === counts.total) return "accepted";
@@ -90,7 +90,7 @@ export function ConceptsPage() {
       <div className="header-row">
         <h1>Concepts</h1>
         <div className="row">
-          <button onClick={restartFailed} disabled={restarting || !concepts?.some(({ counts }) => counts.failed > 0)}>
+          <button onClick={restartFailed} disabled={restarting || !concepts?.some(({ counts }) => counts.failed > 0 || counts.failed_clips > 0)}>
             {restarting ? "Restarting failed jobs…" : "Restart all failed jobs"}
           </button>
           <label className="filter-toggle" title="Queue extra 3D variants when no other jobs are waiting">
@@ -139,6 +139,7 @@ export function ConceptsPage() {
                 {counts.model_review > 0 && ` · ${counts.model_review} in 3D review`}
                 {counts.generating > 0 && ` · ${counts.generating} generating`}
                 {counts.failed > 0 && ` · ${counts.failed} failed`}
+                {counts.failed_clips > 0 && ` · ${counts.failed_clips} failed ${counts.failed_clips === 1 ? "clip" : "clips"}`}
                 {counts.pending > 0 && ` · ${counts.pending} pending`}
               </p>
             </a>

@@ -3,6 +3,11 @@ import { api } from "../api";
 import type { EntryStatus } from "../bindings/EntryStatus";
 import type { Job } from "../bindings/Job";
 
+/** A character waiting on its rig or clips is in review, not just "images accepted". */
+export function displayStatus(entry: { status: EntryStatus; entry_type: string }): EntryStatus {
+  return entry.entry_type === "character" && entry.status === "images_accepted" ? "model_review" : entry.status;
+}
+
 export function StatusBadge({ status }: { status: EntryStatus }) {
   const label = status === "model_review" ? "3D review" : status === "images_accepted" ? "Images accepted" : status;
   return <span className={`badge badge-${status}`}>{label}</span>;

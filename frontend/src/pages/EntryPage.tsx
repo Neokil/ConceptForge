@@ -11,7 +11,7 @@ import { CharacterPipeline } from "../components/CharacterPipeline";
 import { nextReviewEntry } from "../components/NextEntryButton";
 import { ModelReviewPanel } from "../components/ModelReviewPanel";
 import { CollectionDialog, type Step, StepTimeline } from "../components/StepTimeline";
-import { ErrorText, JobProgress, StatusBadge, action } from "../components/common";
+import { ErrorText, JobProgress, StatusBadge, displayStatus, action } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
 
 const qualityLabels: Record<ModelQuality, string> = {
@@ -258,7 +258,7 @@ export function EntryPage({ id }: { id: number }) {
         <div className="header-row">
           <div>
             <h1>
-              {entry.number}. {entry.title} <StatusBadge status={entry.status} />
+              {entry.number}. {entry.title} <StatusBadge status={displayStatus(entry)} />
             </h1>
             <p className="description">{entry.description}</p>
           </div>
@@ -317,7 +317,7 @@ export function EntryPage({ id }: { id: number }) {
                   </div>
                   <p className="hint">{character
                     ? "Select one straight-on, full-body A-pose image. Approving it starts modeling and rigging."
-                    : "Approving images starts 3D model generation once the whole collection's images are reviewed."}</p>
+                    : "Approving the images starts 3D model generation right away."}</p>
                 </div>
               )}
             </section>
@@ -375,7 +375,7 @@ export function EntryPage({ id }: { id: number }) {
               {progress}
               {failure}
               {entry.status === "images_accepted" && (
-                <p className="hint">3D generation starts when the other entries in this collection finish image review.</p>
+                <p className="hint">3D generation is about to start.</p>
               )}
             </section>
             {latest && (canReviewModels || latest.models.length > 0 || latest.images.some((image) => image.models_discarded)) && (

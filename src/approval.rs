@@ -126,7 +126,7 @@ pub async fn finalize(
     Ok(())
 }
 
-/// Starts the model stage for image-approved concepts, including older imports.
+/// Starts the model stage for every image-approved object, including older imports.
 pub async fn queue_ready_models(
     tx: &mut sqlx::SqliteConnection,
     concept_id: Option<i64>,
@@ -135,13 +135,6 @@ pub async fn queue_ready_models(
         "SELECT e.id, i.id FROM entries e JOIN iterations i ON i.entry_id = e.id
          WHERE (?1 IS NULL OR e.concept_id = ?1) AND e.status = 'images_accepted'
            AND e.entry_type = 'object'
-           AND NOT EXISTS (SELECT 1 FROM entries other WHERE other.concept_id = e.concept_id
-                            AND other.entry_type = 'object'
-                           AND other.status NOT IN ('accepted', 'images_accepted', 'model_review')
-                           AND NOT (other.status IN ('generating', 'failed') AND COALESCE((
-                               SELECT j.step FROM jobs j JOIN iterations it ON it.id = j.iteration_id
-                               WHERE it.entry_id = other.id ORDER BY it.number DESC, j.id DESC LIMIT 1
-                           ), '') = 'models'))
            AND i.number = (SELECT MAX(number) FROM iterations WHERE entry_id = e.id)
            AND EXISTS (SELECT 1 FROM images img WHERE img.iteration_id = i.id AND img.selected
                         AND img.status = 'done' AND NOT img.models_discarded AND NOT EXISTS (
@@ -185,7 +178,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn only_concepts_with_completed_image_review_queue_models() {
+    async fn approved_objects_queue_models_without_waiting_for_their_collection() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -218,7 +211,7 @@ mod tests {
         .await
         .unwrap();
         let mut tx = db.begin().await.unwrap();
-        assert_eq!(queue_ready_models(&mut tx, None).await.unwrap(), vec![1]);
+        assert_eq!(queue_ready_models(&mut tx, None).await.unwrap(), vec![1, 2]);
         assert!(queue_ready_models(&mut tx, None).await.unwrap().is_empty());
         tx.commit().await.unwrap();
         assert_eq!(
@@ -227,7 +220,11 @@ mod tests {
         );
         assert_eq!(
             db::entry(&db, 2).await.unwrap().unwrap().status,
-            db::EntryStatus::ImagesAccepted
+            db::EntryStatus::Generating
+        );
+        assert_eq!(
+            db::entry(&db, 3).await.unwrap().unwrap().status,
+            db::EntryStatus::Review
         );
     }
 }

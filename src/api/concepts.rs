@@ -21,6 +21,7 @@ pub struct StatusCounts {
     pub images_accepted: i64,
     pub model_review: i64,
     pub failed: i64,
+    pub failed_clips: i64,
     pub accepted: i64,
 }
 
@@ -32,14 +33,21 @@ pub struct ConceptSummary {
 }
 
 async fn counts(state: &AppStateRef, concept_id: i64) -> ApiResult<StatusCounts> {
-    let rows: Vec<(EntryStatus, i64)> =
-        sqlx::query_as("SELECT status, COUNT(*) FROM entries WHERE concept_id = ? GROUP BY status")
+    let rows: Vec<(EntryStatus, crate::character::EntryType, i64)> =
+        sqlx::query_as("SELECT status, entry_type, COUNT(*) FROM entries WHERE concept_id = ? GROUP BY status, entry_type")
             .bind(concept_id)
             .fetch_all(&state.db)
             .await?;
     let mut counts = StatusCounts::default();
-    for (status, n) in rows {
+    for (status, kind, n) in rows {
         counts.total += n;
+        // A character with an approved front reference is waiting for a rig or clip review.
+        let status = match (kind, status) {
+            (crate::character::EntryType::Character, EntryStatus::ImagesAccepted) => {
+                EntryStatus::ModelReview
+            }
+            (_, status) => status,
+        };
         *match status {
             EntryStatus::Pending => &mut counts.pending,
             EntryStatus::Generating => &mut counts.generating,
@@ -50,6 +58,9 @@ async fn counts(state: &AppStateRef, concept_id: i64) -> ApiResult<StatusCounts>
             EntryStatus::Accepted => &mut counts.accepted,
         } += n;
     }
+    counts.failed_clips = crate::character::failed_clips(&state.db, Some(concept_id))
+        .await?
+        .len() as i64;
     Ok(counts)
 }
 

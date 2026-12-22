@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, imageUrl } from "../api";
 import type { Job } from "../bindings/Job";
-import { ErrorText, JobProgress, StatusBadge, action } from "../components/common";
+import { ErrorText, JobProgress, StatusBadge, displayStatus, action } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
 
 export function ConceptPage({ id }: { id: number }) {
@@ -106,7 +106,7 @@ export function ConceptPage({ id }: { id: number }) {
               </td>
               <td>{iteration ?? "–"}</td>
               <td>
-                <StatusBadge status={entry.status} />
+                <StatusBadge status={displayStatus(entry)} />
                 {entry.status === "generating" && <JobProgress job={jobs[entry.id] ?? job} />}
               </td>
             </tr>

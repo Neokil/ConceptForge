@@ -255,3 +255,25 @@ pub async fn settled_status(
     let outputs = outputs(&mut *tx, iteration_id).await?;
     Ok(review_status(entry, &outputs))
 }
+
+/// Clips whose latest attempt for the approved rig failed (cancelled attempts are left alone).
+pub async fn failed_clips(
+    db: &sqlx::SqlitePool,
+    concept_id: Option<i64>,
+) -> sqlx::Result<Vec<(i64, i64, i64, String, String)>> {
+    sqlx::query_as(
+        "SELECT e.id, i.id, a.rig_id, a.name, COALESCE(a.prompt, '')
+         FROM character_outputs a JOIN jobs j ON j.id = a.job_id
+         JOIN iterations i ON i.id = j.iteration_id JOIN entries e ON e.id = i.entry_id
+         WHERE a.kind = 'animation' AND j.status = 'failed' AND (?1 IS NULL OR e.concept_id = ?1)
+           AND i.number = (SELECT MAX(number) FROM iterations WHERE entry_id = e.id)
+           AND a.id = (SELECT MAX(b.id) FROM character_outputs b JOIN jobs k ON k.id = b.job_id
+                       WHERE k.iteration_id = i.id AND b.kind = 'animation'
+                         AND b.rig_id IS a.rig_id AND b.name = a.name AND b.prompt IS a.prompt)
+           AND EXISTS (SELECT 1 FROM character_outputs r WHERE r.id = a.rig_id AND r.approved)
+         ORDER BY e.concept_id, e.number, a.id",
+    )
+    .bind(concept_id)
+    .fetch_all(db)
+    .await
+}

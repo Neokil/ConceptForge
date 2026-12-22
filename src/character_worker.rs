@@ -18,6 +18,15 @@ use crate::{
     workflow::{self, GenerationParams},
 };
 
+/// Pixal3D generation resolution. 1536 never finished on a low-VRAM GPU, so 1024 is the default.
+fn pixal3d_resolution() -> u32 {
+    std::env::var("CONCEPTFORGE_PIXAL3D_RESOLUTION")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|value| matches!(value, 1024 | 1536))
+        .unwrap_or(1024)
+}
+
 /// UniRig skeleton prior; set CONCEPTFORGE_UNIRIG_PROFILE=articulationxl for UniRig's default.
 fn unirig_profile() -> String {
     std::env::var("CONCEPTFORGE_UNIRIG_PROFILE")
@@ -138,7 +147,7 @@ pub async fn process(
                 } else {
                     let mut params = json!({
                         "remesh": "none",
-                        "resolution": 1536,
+                        "resolution": pixal3d_resolution(),
                         "low_vram": "low_vram",
                         "texture_size": 2048,
                     });
