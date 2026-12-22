@@ -67,20 +67,32 @@ function region(pick: TexturePick, radius: number, source: HTMLCanvasElement) {
   return { x, y, side, crop, flux: feather("#fff", "#000", "#000"), alpha: feather("rgba(255,255,255,1)", "rgba(255,255,255,0)") };
 }
 
+const PAGE_SIZE = 20;
+
 export function TexturePage() {
   const [models, setModels] = useState<TextureModel[]>();
-  const [selected, setSelected] = useState("");
+  const [collection, setCollection] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [open, setOpen] = useState<{ kind: string; id: number }>();
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => api.textureModels().then(setModels).catch((failure: Error) => setError(failure.message)), []);
   useEffect(() => { void load(); }, [load]);
 
-  const groups = useMemo(() => {
-    const map = new Map<string, TextureModel[]>();
-    for (const model of models ?? []) map.set(model.collection, [...(map.get(model.collection) ?? []), model]);
-    return [...map];
-  }, [models]);
-  const model = models?.find((candidate) => `${candidate.kind}:${candidate.id}` === selected);
+  const collections = useMemo(() => [...new Set((models ?? []).map((item) => item.collection))], [models]);
+  const matches = useMemo(() => {
+    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+    return (models ?? []).filter((item) =>
+      (!collection || item.collection === collection)
+      && words.every((word) => `${item.entry} ${item.label} ${item.collection}`.toLowerCase().includes(word)));
+  }, [models, collection, search]);
+  const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  const shown = matches.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const model = models?.find((candidate) => candidate.kind === open?.kind && candidate.id === open.id);
+
+  // Keep the page in range when filters shrink the list.
+  useEffect(() => { if (page >= pages) setPage(pages - 1); }, [page, pages]);
 
   return (
     <>
@@ -90,23 +102,53 @@ export function TexturePage() {
       {!models ? <p className="hint">Loading models…</p> : models.length === 0 ? (
         <p className="hint">No generated 3D models yet.</p>
       ) : (
-        <label>
-          <span>Model</span>
-          <select value={selected} onChange={(event) => setSelected(event.target.value)}>
-            <option value="">Choose a model…</option>
-            {groups.map(([collection, items]) => (
-              <optgroup key={collection} label={collection}>
-                {items.map((item) => (
-                  <option key={`${item.kind}:${item.id}`} value={`${item.kind}:${item.id}`}>
-                    {item.entry} · {item.label}{item.has_backup ? " · improved" : ""}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </label>
+        <>
+          <div className="row texture-filters">
+            <label>
+              <span>Concept</span>
+              <select value={collection} onChange={(event) => { setCollection(event.target.value); setPage(0); }}>
+                <option value="">All concepts</option>
+                {collections.map((name) => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+            <label className="grow">
+              <span>Search models</span>
+              <input value={search} placeholder="Name, image or version…" onChange={(event) => { setSearch(event.target.value); setPage(0); }} />
+            </label>
+            <span className="hint">{matches.length} version{matches.length === 1 ? "" : "s"}</span>
+          </div>
+          {matches.length === 0 ? <p className="hint">Nothing matches these filters.</p> : (
+            <div className="texture-cards">
+              {shown.map((item) => (
+                <button key={`${item.kind}:${item.id}`} className="texture-card" onClick={() => setOpen({ kind: item.kind, id: item.id })}>
+                  {item.preview ? <img src={item.preview} alt="" loading="lazy" /> : <div className="placeholder">No preview</div>}
+                  <strong>{item.entry}</strong>
+                  <span>{item.label}{item.has_backup ? " · improved" : ""}</span>
+                  <span className="hint">{item.collection}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {pages > 1 && (
+            <div className="row texture-pages">
+              <button disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+              <span>Page {page + 1} of {pages}</span>
+              <button disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>Next</button>
+            </div>
+          )}
+        </>
       )}
-      {model && <Workspace key={`${model.kind}:${model.id}:${model.filename}`} model={model} reload={load} />}
+      {model && (
+        <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(undefined); }}>
+          <div className="dialog texture-dialog" role="dialog" aria-label="Improve texture">
+            <div className="row">
+              <h2>{model.entry} · {model.label}</h2>
+              <button onClick={() => setOpen(undefined)}>Close</button>
+            </div>
+            <Workspace key={`${model.kind}:${model.id}:${model.filename}`} model={model} reload={load} />
+          </div>
+        </div>
+      )}
     </>
   );
 }

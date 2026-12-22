@@ -74,6 +74,8 @@ pub struct ListedModel {
     label: String,
     filename: String,
     has_backup: bool,
+    /// A small image of the model's source, if there is one.
+    preview: Option<String>,
 }
 
 /// Every character rig and object model that has a GLB the Texture-Improver can open.
@@ -82,15 +84,19 @@ async fn listed(db: &sqlx::SqlitePool) -> sqlx::Result<Vec<ListedModel>> {
         "SELECT 'character' AS kind, a.id AS id, e.id AS entry_id, c.name AS collection, e.title AS entry,
                 'Rig' || CASE WHEN a.approved THEN ' (approved)' ELSE '' END AS label,
                 a.filename AS filename,
-                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='character' AND t.model_id=a.id) AS has_backup
+                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='character' AND t.model_id=a.id) AS has_backup,
+                (SELECT '/api/images/' || img.id FROM images img JOIN iterations it ON it.id=img.iteration_id
+                  WHERE it.entry_id=i.entry_id AND img.selected AND img.status='done'
+                  ORDER BY it.number DESC, img.variant LIMIT 1) AS preview
          FROM character_outputs a JOIN jobs j ON j.id=a.job_id JOIN iterations i ON i.id=j.iteration_id
          JOIN entries e ON e.id=i.entry_id JOIN concepts c ON c.id=e.concept_id
          WHERE a.kind='rig' AND a.filename IS NOT NULL
          UNION ALL
          SELECT 'object', m.id, e.id, c.name, e.title,
-                'Model ' || m.number || CASE WHEN m.approved THEN ' (approved)' ELSE '' END,
+                'Image ' || img.variant || ' · model ' || m.number || CASE WHEN m.approved THEN ' (approved)' ELSE '' END,
                 m.filename,
-                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='object' AND t.model_id=m.id)
+                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='object' AND t.model_id=m.id),
+                '/api/images/' || img.id
          FROM model_revisions m JOIN images img ON img.id=m.image_id AND NOT img.models_discarded
          JOIN iterations i ON i.id=img.iteration_id JOIN entries e ON e.id=i.entry_id
          JOIN concepts c ON c.id=e.concept_id

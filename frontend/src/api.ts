@@ -112,5 +112,5 @@ export function subscribe(listener: Listener): () => void {
 
 export type TextureModel = {
   kind: "character" | "object"; id: number; entry_id: number; collection: string; entry: string;
-  label: string; filename: string; has_backup: boolean;
+  label: string; filename: string; has_backup: boolean; preview: string | null;
 };

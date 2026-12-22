@@ -175,3 +175,13 @@ nav a.service { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85
 .texture-workspace .row { margin: 0.6rem 0; align-items: end; }
 .version-switch button.selected { border-color: var(--accent); border-width: 2px; }
 .texture-size { margin: 0.4rem 0; }
+.texture-picker { align-items: end; }
+.texture-filters { align-items: end; margin: 0.8rem 0; }
+.texture-filters .grow { flex: 1; }
+.texture-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 0.7rem; }
+.texture-card { display: flex; flex-direction: column; gap: 0.2rem; text-align: left; padding: 0.4rem; align-items: stretch; }
+.texture-card img, .texture-card .placeholder { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+.texture-card span { font-size: 0.85em; }
+.texture-pages { justify-content: center; margin: 1rem 0; }
+.dialog.texture-dialog { max-width: min(1100px, 96vw); width: 100%; max-height: 94vh; overflow: auto; }
+.texture-dialog .row:first-child { justify-content: space-between; align-items: center; }
