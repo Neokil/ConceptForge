@@ -77,9 +77,9 @@ pub struct ListedModel {
 }
 
 /// Every character rig and object model that has a GLB the Texture-Improver can open.
-pub async fn list(State(state): State<AppStateRef>) -> ApiResult<Json<Vec<ListedModel>>> {
-    let models = sqlx::query_as(
-        "SELECT 'character' AS kind, a.id AS id, e.id AS entry_id, c.title AS collection, e.title AS entry,
+async fn listed(db: &sqlx::SqlitePool) -> sqlx::Result<Vec<ListedModel>> {
+    sqlx::query_as(
+        "SELECT 'character' AS kind, a.id AS id, e.id AS entry_id, c.name AS collection, e.title AS entry,
                 'Rig' || CASE WHEN a.approved THEN ' (approved)' ELSE '' END AS label,
                 a.filename AS filename,
                 EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='character' AND t.model_id=a.id) AS has_backup
@@ -87,7 +87,7 @@ pub async fn list(State(state): State<AppStateRef>) -> ApiResult<Json<Vec<Listed
          JOIN entries e ON e.id=i.entry_id JOIN concepts c ON c.id=e.concept_id
          WHERE a.kind='rig' AND a.filename IS NOT NULL
          UNION ALL
-         SELECT 'object', m.id, e.id, c.title, e.title,
+         SELECT 'object', m.id, e.id, c.name, e.title,
                 'Model ' || m.number || CASE WHEN m.approved THEN ' (approved)' ELSE '' END,
                 m.filename,
                 EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='object' AND t.model_id=m.id)
@@ -97,9 +97,12 @@ pub async fn list(State(state): State<AppStateRef>) -> ApiResult<Json<Vec<Listed
          WHERE m.filename IS NOT NULL
          ORDER BY 4, 5, 1, 2",
     )
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(models))
+    .fetch_all(db)
+    .await
+}
+
+pub async fn list(State(state): State<AppStateRef>) -> ApiResult<Json<Vec<ListedModel>>> {
+    Ok(Json(listed(&state.db).await?))
 }
 
 #[derive(Default)]
@@ -452,6 +455,17 @@ fn replace_base_color(glb: &[u8], image: usize, png: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn lists_character_rigs_and_object_models() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        assert!(super::listed(&db).await.unwrap().is_empty());
+    }
+
     use super::*;
 
     fn glb(graph: Value, bin: &[u8]) -> Vec<u8> {
