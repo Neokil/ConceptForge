@@ -9,6 +9,7 @@ mod idle_models;
 mod model_quality;
 mod output;
 mod providers;
+mod rig_names;
 mod settings;
 mod worker;
 mod workflow;

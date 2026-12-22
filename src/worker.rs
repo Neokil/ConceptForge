@@ -49,7 +49,7 @@ pub async fn run(state: Arc<AppState>) {
             "SELECT j.id, e.concept_id FROM jobs j
              JOIN iterations i ON i.id = j.iteration_id JOIN entries e ON e.id = i.entry_id
              WHERE j.status = 'queued'
-              ORDER BY (j.id IS ?) DESC, (j.idle_model_id IS NOT NULL), (e.concept_id IS ?) DESC, e.concept_id,
+              ORDER BY (j.id IS ?) DESC, (j.idle_model_id IS NOT NULL), j.auto_retries, (e.concept_id IS ?) DESC, e.concept_id,
                  CASE j.step WHEN 'prompt' THEN 0 WHEN 'images' THEN 1 WHEN 'finalize' THEN 2 ELSE 3 END,
                  j.id LIMIT 1",
         )
@@ -108,8 +108,16 @@ pub async fn run(state: Arc<AppState>) {
                 let outcome = match result {
                     Some(Ok(())) if !cancelled => Ok(()),
                     Some(Err(e)) if !cancelled => {
-                        tracing::warn!("job {} failed: {e:#}", job.id);
-                        fail(&state, &job, JobStatus::Failed, &format!("{e:#}")).await
+                        let error = format!("{e:#}");
+                        tracing::warn!("job {} failed: {error}", job.id);
+                        match retry_later(&state, &job, &error).await {
+                            Ok(true) => Ok(()),
+                            Ok(false) => fail(&state, &job, JobStatus::Failed, &error).await,
+                            Err(retry_error) => {
+                                tracing::error!("requeueing job {}: {retry_error:#}", job.id);
+                                fail(&state, &job, JobStatus::Failed, &error).await
+                            }
+                        }
                     }
                     _ => cancel(&state, &job).await,
                 };
@@ -1051,6 +1059,67 @@ async fn finish(state: &AppState, job: &Job, iteration: &db::Iteration) -> Resul
     Ok(())
 }
 
+/// How often a job that failed for a transient reason is queued again on its own.
+const AUTO_RETRIES: i64 = 3;
+
+/// Network drops, timeouts and busy servers can succeed on another try; bad input and
+/// unsupported rigs cannot.
+fn is_transient(error: &str) -> bool {
+    let error = error.to_lowercase();
+    const PERMANENT: [&str; 4] = [
+        "could not be mapped",
+        "could not animate",
+        "cancelled",
+        "invalid",
+    ];
+    const TRANSIENT: [&str; 10] = [
+        "error sending request",
+        "connection closed",
+        "connection reset",
+        "connection refused",
+        "timed out",
+        "timeout",
+        "unexpected eof",
+        "bad gateway",
+        "service unavailable",
+        "error decoding response body",
+    ];
+    !PERMANENT.iter().any(|text| error.contains(text))
+        && TRANSIENT.iter().any(|text| error.contains(text))
+}
+
+/// Queues a job that failed for a transient reason again behind all fresh jobs.
+/// Returns whether it was requeued (false: the failure is final).
+async fn retry_later(state: &AppState, job: &Job, error: &str) -> Result<bool> {
+    if job.idle_model_id.is_some() || !is_transient(error) {
+        return Ok(false);
+    }
+    let requeued = sqlx::query(
+        "UPDATE jobs SET status = 'queued', error = NULL, attempts = attempts + 1,
+                auto_retries = auto_retries + 1, updated_at = ?
+         WHERE id = ? AND auto_retries < ?",
+    )
+    .bind(db::now())
+    .bind(job.id)
+    .bind(AUTO_RETRIES)
+    .execute(&state.db)
+    .await?
+    .rows_affected()
+        == 1;
+    if requeued {
+        tracing::info!(
+            "job {} will be retried automatically after: {error}",
+            job.id
+        );
+        let entry_id: i64 = sqlx::query_scalar("SELECT entry_id FROM iterations WHERE id = ?")
+            .bind(job.iteration_id)
+            .fetch_one(&state.db)
+            .await?;
+        state.emit(entry_id).await;
+    }
+    Ok(requeued)
+}
+
 async fn fail(state: &AppState, job: &Job, status: JobStatus, error: &str) -> Result<()> {
     let db = &state.db;
     let mut tx = db.begin().await?;
@@ -1103,4 +1172,25 @@ async fn fail(state: &AppState, job: &Job, status: JobStatus, error: &str) -> Re
     state.emit(entry_id).await;
     generation::write_metadata(state, job.iteration_id).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::is_transient;
+
+    #[test]
+    fn only_transient_failures_are_retried() {
+        assert!(is_transient("Variant 4: Modly generation timed out"));
+        assert!(is_transient(
+            "Variant 3: checking Modly generation: error sending request for url (http://x): connection closed before message completed"
+        ));
+        assert!(is_transient(
+            "connecting to Ollama: error sending request: operation timed out"
+        ));
+        assert!(!is_transient(
+            "Kimodo could not animate this rig: Required humanoid joints could not be mapped"
+        ));
+        assert!(!is_transient("Cancelled by user"));
+        assert!(!is_transient("UniRig: out of memory"));
+    }
 }

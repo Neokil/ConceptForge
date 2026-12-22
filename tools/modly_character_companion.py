@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 KEY = r"[0-9a-f]{32}"
 VIEW = re.compile(rf"/views/({KEY})/((?:right|back|left)\.(?:png|jpg|webp))\Z")
 RIG = re.compile(rf"/rig/({KEY})\Z")
+RENAMED_RIG = re.compile(rf"/rigs/({KEY})/rig\.glb\Z")
 
 
 class Companion:
@@ -151,6 +152,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         if not self.authorized():
+            return
+        renamed = RENAMED_RIG.fullmatch(self.path)
+        if renamed:
+            # A rig with standard bone names, so Kimodo can map its skeleton.
+            try:
+                body = self.body(256 * 1024 * 1024)
+                if not body.startswith(b"glTF"):
+                    raise ValueError("expected a GLB file")
+                directory = self.server.companion.directory(renamed[1])
+                directory.mkdir(parents=True, exist_ok=True)
+                path = directory / "rig.glb"
+                with self.server.companion.lock:
+                    temp = path.with_suffix(".upload")
+                    temp.write_bytes(body)
+                    temp.replace(path)
+                relative = path.relative_to(self.server.companion.workspace)
+                self.reply(200, {"path": "/workspace/" + relative.as_posix()})
+            except (ValueError, OSError) as error:
+                self.reply(400, {"error": str(error)})
             return
         match = VIEW.fullmatch(self.path)
         if not match:

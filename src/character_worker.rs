@@ -248,6 +248,22 @@ pub async fn process(
             let bytes = modly.download(&path).await?;
             let clip =
                 (output.kind == CharacterOutputKind::Animation).then_some(output.name.as_str());
+            let rig_run = (output.kind == CharacterOutputKind::Rig).then_some(&output.run_key);
+            let renamed = match rig_run {
+                Some(_) => crate::rig_names::humanoid_names(&bytes),
+                None => Ok(None),
+            };
+            let (bytes, path) = match (rig_run, renamed) {
+                (Some(key), Ok(Some(renamed))) => {
+                    // Kimodo reads the rig from the Modly workspace, so it needs the renamed file there.
+                    let staged = Bridge::new()?.stage_rig(key, renamed.clone()).await.context(
+                        "could not stage the renamed rig; update and restart the Modly companion",
+                    )?;
+                    (renamed, staged)
+                }
+                (_, Err(error)) => return Err(error),
+                _ => (bytes, path),
+            };
             let bytes = match character_glb(bytes, clip) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -532,6 +548,11 @@ impl Bridge {
             .as_str()
             .context("companion returned no image path")?
             .to_owned())
+    }
+
+    /// Places the renamed rig in the Modly workspace and returns its workspace path.
+    async fn stage_rig(&self, key: &str, bytes: Vec<u8>) -> Result<String> {
+        self.path(&format!("rigs/{key}/rig.glb"), bytes).await
     }
 
     async fn rig(
