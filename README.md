@@ -4,6 +4,15 @@ ConceptForge turns a CSV of game ideas into concept art. Each row (title and des
 
 It runs locally as a single binary with a web UI. The AI services can run on the same machine or on another one on your network, such as a gaming PC.
 
+## Texture-Improver
+
+Open **Texture-Improver** in the top bar, then choose any generated character rig or object model.
+
+- **Upscale texture** creates one 2× or 4× version (up to 8192 px per side; sizes before and after are shown) (needs the `4x-UltraSharp` model in ComfyUI). Toggle between *Original* and *Upscaled 2×* on the model, then accept or cancel.
+- **Refine texture**: click the model to select an area (a green circle follows the cursor; the selected area turns 50% green), optionally describe the change, and generate three versions. Switch between the original and the three versions on the model, then accept one, refine one again with another prompt, or cancel.
+
+Accepting replaces only the base-color texture of the model file; mesh, rig and animations are unchanged. The first original is kept, so **Restore original texture** brings it back. The edit works on the texture atlas around the clicked point, so a region split across UV islands may need more than one pass.
+
 ## Requirements
 
 On the machine that does the AI work (needs a GPU):
@@ -56,7 +65,7 @@ Only allow access from your own machine in the firewall; neither service has aut
    Character entries let you edit the required animations and approve one straight-on A-pose reference. See [Character workflow](#character-workflow) for the generation and review steps.
 
 4. Generate, review, select images, give feedback, and iterate or accept. Image batches run one concept at a time in import order, writing its prompts before generating its images.
-5. Accepting an entry's images keeps the selected images and final image metadata and removes earlier image iterations and unselected variants. When every object entry's images are accepted, Modly generates a separate GLB for each selected object image. Existing image-approved concepts enter this stage on startup; their existing files and image history are kept.
+5. Accepting an entry's images keeps the selected images and final image metadata and removes earlier image iterations and unselected variants. As soon as an object's images are accepted, Modly generates a separate GLB for each selected image. Existing image-approved concepts enter this stage on startup; their existing files and image history are kept.
 6. ConceptForge uses the selected Modly model for the shape, then runs **Prepare for Game** (longest side scaled to 1 m) and **TRELLIS.2 Texture Mesh** to bake color into the final GLB. **3D model quality** on each entry controls the triangle budget and texture atlas: Low uses 5,000 triangles and 1K, Standard uses 20,000 and 1K, and High uses 50,000 and 2K. Auto uses the longest described dimension (up to 0.5 m is Low; 1.5 m or more is High), estimates from the asset title when dimensions are missing, and falls back to Standard. Install the TRELLIS.2 extension's Texture Mesh weights in Modly. To generate only the shape, turn off **Prepare game assets and bake textures** under the Modly connection in **Settings**.
    In **3D models**, rotate and zoom the model, switch between revisions, and download a GLB. Turn off textures for a gray preview with sharper directional shadows; the exported GLB is unchanged.
 7. Enter feedback to create a revised reference image with Ollama and ComfyUI before running Modly again, or leave feedback blank to reuse the same reference. If a candidate includes part of the ground, use **Regenerate without ground**. **Settings → Default generation settings** excludes ground from newly generated references by default. The **Idle model queue** toggle on the Concepts page is off by default. When on, it queues extra versions for images still awaiting review after a minute without work, up to four versions per image.
@@ -85,9 +94,9 @@ No manually saved Modly workflows are needed. The object workflow still uses the
 ### Generate and review
 
 1. Importing a character automatically queues its first front A-pose reference generation. After approving one front image, use the default **Single image** mode for a direct Pixal3D run or switch to **Multiple images** to generate and approve up to three additional angles. Angle jobs use Flux Klein with the approved front image as their reference. The multi-image node receives the approved images in consecutive slots with their declared camera roles.
-2. **Generate rig** runs Pixal3D at 1536 with a 2048-pixel texture atlas in either input mode, then runs UniRig. Inspect the skeleton overlay and rotate a joint to check its effect on the mesh. Approve a rig to unlock animation generation. Switching modes does not delete your front reference, approved angles, or earlier rig versions.
+2. **Generate rig** runs Pixal3D at 1024 (set `CONCEPTFORGE_PIXAL3D_RESOLUTION=1536` for more detail; it did not finish on a low-VRAM GPU) with a 2048-pixel texture atlas in either input mode, then runs UniRig. Inspect the skeleton overlay and rotate a joint to check its effect on the mesh. Approve a rig to unlock animation generation. Switching modes does not delete your front reference, approved angles, or earlier rig versions.
 3. Approving a rig queues the required animations one after another; review and approve each clip. The newest steps (animations, then the rig) appear above the older reference images.
-4. On a rig, turn on **Select texture area** and click the model to refine part of its color texture with Flux (circle radius and optional prompt, three alternatives, then **Apply**). **Preview 2× upscale** can be regenerated or applied last. Edits replace only the base-color image; the mesh, rig, and animations stay the same. The edit works on the texture atlas around the clicked point, so a region split across UV islands may need more than one pass. Requires the `4x-UltraSharp` upscale model in ComfyUI.
+4. Texture work lives on its own **Texture-Improver** page (see below), so the character page only handles rig and clips.
 5. Approvals belong to a specific rig and animation prompt. A character is done when its selected rig and every required clip have been approved.
 
 Stock Modly 0.5.2 cannot upload the auxiliary images or run UniRig over HTTP, so run the companion on the Modly host with the same workspace and UniRig interpreter that Modly uses. On Windows, double-click `tools/start-modly-companion-windows.bat` or create a shortcut to it. Supply the UniRig extension folder as the first argument, the Modly workspace as the second, and the Python executable as the third if it is outside UniRig's `venv\Scripts` folder:

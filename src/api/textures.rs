@@ -1,4 +1,4 @@
-//! Refine the base-color texture of a completed character rig.
+//! The Texture-Improver: upscale or refine the base-color texture of a character rig or object model.
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -24,16 +24,31 @@ struct TextureTarget {
     filename: String,
 }
 
-async fn target(state: &AppStateRef, id: i64) -> ApiResult<TextureTarget> {
-    let (iteration_id, entry_id, filename): (i64, i64, String) = sqlx::query_as(
-        "SELECT i.id, i.entry_id, a.filename FROM character_outputs a
-         JOIN jobs j ON j.id=a.job_id JOIN iterations i ON i.id=j.iteration_id
-         WHERE a.id=? AND a.kind='rig' AND a.filename IS NOT NULL",
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| ApiError::not_found("character rig"))?;
+async fn target(state: &AppStateRef, kind: &str, id: i64) -> ApiResult<TextureTarget> {
+    let found: Option<(i64, i64, String)> = match kind {
+        "character" => {
+            sqlx::query_as(
+                "SELECT i.id, i.entry_id, a.filename FROM character_outputs a
+                 JOIN jobs j ON j.id=a.job_id JOIN iterations i ON i.id=j.iteration_id
+                 WHERE a.id=? AND a.kind='rig' AND a.filename IS NOT NULL",
+            )
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        "object" => {
+            sqlx::query_as(
+                "SELECT i.id, i.entry_id, m.filename FROM model_revisions m
+                 JOIN images img ON img.id=m.image_id JOIN iterations i ON i.id=img.iteration_id
+                 WHERE m.id=? AND m.filename IS NOT NULL",
+            )
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        _ => return Err(ApiError::bad_request("unknown model kind")),
+    };
+    let (iteration_id, entry_id, filename) = found.ok_or_else(|| ApiError::not_found("model"))?;
     let entry = db::entry(&state.db, entry_id)
         .await?
         .ok_or_else(|| ApiError::not_found("entry"))?;
@@ -49,12 +64,51 @@ async fn target(state: &AppStateRef, id: i64) -> ApiResult<TextureTarget> {
     })
 }
 
+#[derive(serde::Serialize, sqlx::FromRow)]
+pub struct ListedModel {
+    kind: String,
+    id: i64,
+    entry_id: i64,
+    collection: String,
+    entry: String,
+    label: String,
+    filename: String,
+    has_backup: bool,
+}
+
+/// Every character rig and object model that has a GLB the Texture-Improver can open.
+pub async fn list(State(state): State<AppStateRef>) -> ApiResult<Json<Vec<ListedModel>>> {
+    let models = sqlx::query_as(
+        "SELECT 'character' AS kind, a.id AS id, e.id AS entry_id, c.title AS collection, e.title AS entry,
+                'Rig' || CASE WHEN a.approved THEN ' (approved)' ELSE '' END AS label,
+                a.filename AS filename,
+                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='character' AND t.model_id=a.id) AS has_backup
+         FROM character_outputs a JOIN jobs j ON j.id=a.job_id JOIN iterations i ON i.id=j.iteration_id
+         JOIN entries e ON e.id=i.entry_id JOIN concepts c ON c.id=e.concept_id
+         WHERE a.kind='rig' AND a.filename IS NOT NULL
+         UNION ALL
+         SELECT 'object', m.id, e.id, c.title, e.title,
+                'Model ' || m.number || CASE WHEN m.approved THEN ' (approved)' ELSE '' END,
+                m.filename,
+                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='object' AND t.model_id=m.id)
+         FROM model_revisions m JOIN images img ON img.id=m.image_id AND NOT img.models_discarded
+         JOIN iterations i ON i.id=img.iteration_id JOIN entries e ON e.id=i.entry_id
+         JOIN concepts c ON c.id=e.concept_id
+         WHERE m.filename IS NOT NULL
+         ORDER BY 4, 5, 1, 2",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(models))
+}
+
 #[derive(Default)]
 struct Inputs {
     image: Option<Bytes>,
     mask: Option<Bytes>,
     prompt: String,
     strength: Option<f64>,
+    scale: Option<u32>,
     image_index: Option<usize>,
     revision: Option<String>,
 }
@@ -67,6 +121,7 @@ async fn inputs(mut multipart: Multipart) -> ApiResult<Inputs> {
             Some("mask") => input.mask = Some(field.bytes().await?),
             Some("prompt") => input.prompt = field.text().await?,
             Some("strength") => input.strength = field.text().await?.parse().ok(),
+            Some("scale") => input.scale = field.text().await?.parse().ok(),
             Some("image_index") => input.image_index = field.text().await?.parse().ok(),
             Some("revision") => input.revision = Some(field.text().await?),
             _ => {}
@@ -75,15 +130,18 @@ async fn inputs(mut multipart: Multipart) -> ApiResult<Inputs> {
     Ok(input)
 }
 
+/// Largest texture side accepted; most GPUs cannot load more.
+const MAX_SIDE: u32 = 8192;
+
 fn png_dimensions(bytes: &[u8]) -> ApiResult<(u32, u32)> {
     if bytes.len() < 33 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
         return Err(ApiError::bad_request("expected a PNG texture"));
     }
     let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
     let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
-    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
         return Err(ApiError::bad_request(
-            "texture dimensions must be between 1 and 4096 pixels",
+            "texture dimensions must be between 1 and 8192 pixels",
         ));
     }
     Ok((width, height))
@@ -91,10 +149,10 @@ fn png_dimensions(bytes: &[u8]) -> ApiResult<(u32, u32)> {
 
 pub async fn refine(
     State(state): State<AppStateRef>,
-    Path(id): Path<i64>,
+    Path((kind, id)): Path<(String, i64)>,
     multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
-    target(&state, id).await?;
+    target(&state, &kind, id).await?;
     let input = inputs(multipart).await?;
     let image = input
         .image
@@ -138,19 +196,23 @@ pub async fn refine(
 
 pub async fn upscale(
     State(state): State<AppStateRef>,
-    Path(id): Path<i64>,
+    Path((kind, id)): Path<(String, i64)>,
     multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
-    target(&state, id).await?;
+    target(&state, &kind, id).await?;
     let input = inputs(multipart).await?;
     let image = input
         .image
         .ok_or_else(|| ApiError::bad_request("no texture"))?;
     let (width, height) = png_dimensions(&image)?;
-    if width.max(height) > 2048 {
-        return Err(ApiError::bad_request(
-            "use the original texture or an unapscaled revision for a new upscale",
-        ));
+    let scale = input.scale.unwrap_or(2);
+    if !matches!(scale, 2 | 4) {
+        return Err(ApiError::bad_request("upscale by 2 or 4 times"));
+    }
+    if width.max(height) * scale > MAX_SIDE {
+        return Err(ApiError::bad_request(format!(
+            "a {scale}x upscale of this texture would exceed {MAX_SIDE} pixels"
+        )));
     }
     let strength = input.strength.unwrap_or(0.55);
     if !(0.0..=1.0).contains(&strength) {
@@ -167,7 +229,7 @@ pub async fn upscale(
             .await?;
         let bytes = run(
             &comfy,
-            &workflow::texture_upscale(&image, width * 2, height * 2, strength),
+            &workflow::texture_upscale(&image, width * scale, height * scale, strength),
         )
         .await?;
         Ok::<_, anyhow::Error>(Json(json!({"images": [STANDARD.encode(bytes)]})))
@@ -206,10 +268,10 @@ async fn free(comfy: &ComfyUi) {
 
 pub async fn apply(
     State(state): State<AppStateRef>,
-    Path(id): Path<i64>,
+    Path((kind, id)): Path<(String, i64)>,
     multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
-    let target = target(&state, id).await?;
+    let target = target(&state, &kind, id).await?;
     let input = inputs(multipart).await?;
     if input.revision.as_deref() != Some(&target.filename) {
         return Err(ApiError::conflict(
@@ -226,24 +288,18 @@ pub async fn apply(
     let before = tokio::fs::read(target.folder.join(&target.filename)).await?;
     let bytes = replace_base_color(&before, image_index, &image)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let filename = format!(
-        "character-{id}-texture-{}.glb",
-        uuid::Uuid::new_v4().simple()
-    );
+    let filename = format!("{kind}-{id}-texture-{}.glb", uuid::Uuid::new_v4().simple());
     let path = target.folder.join(&filename);
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let changed = sqlx::query("UPDATE character_outputs SET filename=? WHERE id=? AND filename=?")
-        .bind(&filename)
-        .bind(id)
-        .bind(&target.filename)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    if changed != 1 {
-        return Err(ApiError::conflict(
-            "this model changed; reopen the texture editor",
-        ));
-    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO texture_backups (kind, model_id, filename) VALUES (?, ?, ?)",
+    )
+    .bind(&kind)
+    .bind(id)
+    .bind(&target.filename)
+    .execute(&mut *tx)
+    .await?;
+    set_filename(&mut tx, &kind, id, &filename, &target.filename).await?;
     output::write_atomic(&path, &bytes)?;
     if let Err(error) = tx.commit().await {
         let _ = output::remove_file(&path);
@@ -254,6 +310,61 @@ pub async fn apply(
         tracing::warn!("could not write texture revision metadata: {error:#}");
     }
     Ok(Json(json!({"filename": filename})))
+}
+
+async fn set_filename(
+    tx: &mut sqlx::SqliteConnection,
+    kind: &str,
+    id: i64,
+    filename: &str,
+    expected: &str,
+) -> ApiResult<()> {
+    let sql = if kind == "character" {
+        "UPDATE character_outputs SET filename=? WHERE id=? AND filename=?"
+    } else {
+        "UPDATE model_revisions SET filename=? WHERE id=? AND filename=?"
+    };
+    let changed = sqlx::query(sql)
+        .bind(filename)
+        .bind(id)
+        .bind(expected)
+        .execute(tx)
+        .await?
+        .rows_affected();
+    if changed != 1 {
+        return Err(ApiError::conflict(
+            "this model changed; reload the Texture-Improver",
+        ));
+    }
+    Ok(())
+}
+
+/// Restores the model file the texture was first changed from.
+pub async fn revert(
+    State(state): State<AppStateRef>,
+    Path((kind, id)): Path<(String, i64)>,
+) -> ApiResult<Json<Value>> {
+    let target = target(&state, &kind, id).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let original: String =
+        sqlx::query_scalar("SELECT filename FROM texture_backups WHERE kind=? AND model_id=?")
+            .bind(&kind)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ApiError::not_found("original texture"))?;
+    if !target.folder.join(&original).is_file() {
+        return Err(ApiError::not_found("original model file"));
+    }
+    set_filename(&mut tx, &kind, id, &original, &target.filename).await?;
+    sqlx::query("DELETE FROM texture_backups WHERE kind=? AND model_id=?")
+        .bind(&kind)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    state.emit(target.entry_id).await;
+    Ok(Json(json!({"filename": original})))
 }
 
 const JSON: &[u8] = b"JSON";

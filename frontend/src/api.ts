@@ -65,9 +65,11 @@ export const api = {
     request<null>("PUT", `/entries/${id}/character-model-mode`, mode),
   generateCharacter: (id: number, input: GenerateCharacter) =>
     request<null>("POST", `/entries/${id}/character`, input),
-  refineTexture: (id: number, form: FormData) => request<{ images: string[] }>("POST", `/character-outputs/${id}/texture-refine`, form),
-  upscaleTexture: (id: number, form: FormData) => request<{ images: string[] }>("POST", `/character-outputs/${id}/texture-upscale`, form),
-  applyTexture: (id: number, form: FormData) => request<{ filename: string }>("PUT", `/character-outputs/${id}/texture`, form),
+  textureModels: () => request<TextureModel[]>("GET", "/texture-improver/models"),
+  refineTexture: (kind: string, id: number, form: FormData) => request<{ images: string[] }>("POST", `/texture-improver/${kind}/${id}/refine`, form),
+  upscaleTexture: (kind: string, id: number, form: FormData) => request<{ images: string[] }>("POST", `/texture-improver/${kind}/${id}/upscale`, form),
+  applyTexture: (kind: string, id: number, form: FormData) => request<{ filename: string }>("PUT", `/texture-improver/${kind}/${id}/texture`, form),
+  revertTexture: (kind: string, id: number) => request<{ filename: string }>("POST", `/texture-improver/${kind}/${id}/revert`),
   approveCharacterOutput: (id: number, approved: boolean) =>
     request<null>("POST", `/character-outputs/${id}/approve`, { approved }),
   setModelQuality: (id: number, quality: ModelQuality) =>
@@ -107,3 +109,8 @@ export function subscribe(listener: Listener): () => void {
   }
   return () => listeners.delete(listener);
 }
+
+export type TextureModel = {
+  kind: "character" | "object"; id: number; entry_id: number; collection: string; entry: string;
+  label: string; filename: string; has_backup: boolean;
+};

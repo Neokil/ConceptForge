@@ -124,12 +124,6 @@ td.thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px;
 .character-artifact > img { display: block; width: 100%; margin: 0.6rem 0; }
 .character-preview-controls { margin-bottom: 0.6rem; }
 .model-viewport.selecting { cursor: crosshair; }
-.texture-editor { margin: 0.8rem 0; }
-.texture-alternatives { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.6rem; margin: 0.6rem 0; }
-.texture-alternatives button { padding: 0.2rem; }
-.texture-alternatives button.selected { border-color: var(--accent); border-width: 2px; }
-.texture-alternatives img, .texture-upscale { width: 100%; display: block; }
-.texture-upscale { max-width: 512px; margin: 0.6rem 0; }
 .model-review .review { margin-top: 0.8rem; }
 .iteration { margin-bottom: 1rem; }
 .prompt { white-space: pre-wrap; background: var(--panel); padding: 0.6rem 0.8rem; border-radius: 6px; }
@@ -175,3 +169,9 @@ nav a.service { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85
 .clip-working > summary { color: var(--accent); }
 .clip-failed > summary { color: var(--danger); }
 .clip-approved > summary { color: var(--ok); }
+.model-viewport .brush { position: absolute; transform: translate(-50%, -50%); border: 2px solid rgba(0, 230, 100, 0.95); background: rgba(0, 230, 100, 0.12); border-radius: 50%; pointer-events: none; z-index: 2; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
+.model-viewport .brush.miss { border-color: rgba(255, 255, 255, 0.6); background: none; border-style: dashed; }
+.texture-workspace { margin: 0.8rem 0; }
+.texture-workspace .row { margin: 0.6rem 0; align-items: end; }
+.version-switch button.selected { border-color: var(--accent); border-width: 2px; }
+.texture-size { margin: 0.4rem 0; }

@@ -5,9 +5,8 @@ import type { CharacterModelMode } from "../bindings/CharacterModelMode";
 import type { CharacterOutput } from "../bindings/CharacterOutput";
 import type { GenerateCharacter } from "../bindings/GenerateCharacter";
 import type { RequiredAnimation } from "../bindings/RequiredAnimation";
-import type { ModelInspection, TexturePick, createModelComparison } from "../modelPreview";
+import type { ModelInspection, createModelComparison } from "../modelPreview";
 import { ErrorText } from "./common";
-import { TextureEditor } from "./TextureEditor";
 
 const angles: CharacterAngle[] = ["right", "back", "left"];
 
@@ -99,7 +98,7 @@ export function CharacterPipeline({ entryId, savedMode, stage, locked, outputs, 
               {rigs.length ? "Regenerate rig" : mode === "single_image" ? "Generate rig from front image" : "Generate rig from approved views"}
             </button>
           </div>
-          <ArtifactReview versions={rigs} approve={approve} disabled={blocked} editable reload={reload} />
+          <ArtifactReview versions={rigs} approve={approve} disabled={blocked} />
           <details>
             <summary>Modeling input · {mode === "single_image" ? "single image" : "multiple images"}</summary>
             <label className="wide-input">
@@ -140,12 +139,10 @@ export function CharacterPipeline({ entryId, savedMode, stage, locked, outputs, 
   );
 }
 
-function ArtifactReview({ versions, approve, disabled, editable, reload }: {
+function ArtifactReview({ versions, approve, disabled }: {
   versions: CharacterOutput[];
   approve: (id: number, approved: boolean) => Promise<void>;
   disabled: boolean;
-  editable?: boolean;
-  reload?: () => void;
 }) {
   const [id, setId] = useState<number>();
   const output = versions.find((candidate) => candidate.id === id) ?? versions[0];
@@ -168,7 +165,7 @@ function ArtifactReview({ versions, approve, disabled, editable, reload }: {
       )}
       {output.kind === "view" ? <img src={url} alt={`${output.name} A-pose reference`} />
         : <CharacterPreview key={`${output.id}-${output.filename}`} url={`${url}?v=${encodeURIComponent(output.filename ?? "")}`}
-            editor={editable && output.filename && reload ? { id: output.id, filename: output.filename, disabled, reload } : undefined} />}
+          />}
       <div className="row">
         <button disabled={disabled} onClick={() => void approve(output.id, !output.approved)}>
           {output.approved ? "Undo approval" : "Approve"}
@@ -180,13 +177,7 @@ function ArtifactReview({ versions, approve, disabled, editable, reload }: {
   );
 }
 
-function CharacterPreview({ url, editor }: {
-  url: string;
-  editor?: { id: number; filename: string; disabled: boolean; reload: () => void };
-}) {
-  const [selecting, setSelecting] = useState(false);
-  const [pick, setPick] = useState<TexturePick>();
-  const pointer = useRef<{ x: number; y: number } | null>(null);
+function CharacterPreview({ url }: { url: string }) {
   const gallery = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const renderer = useRef<ReturnType<typeof createModelComparison> | null>(null);
@@ -217,27 +208,10 @@ function CharacterPreview({ url, editor }: {
   return (
     <>
       <div className="model-gallery gallery" ref={gallery}>
-        <div className={`model-viewport${selecting ? " selecting" : ""}`} ref={viewport} tabIndex={0} aria-label="Character model preview"
-          onPointerDownCapture={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}
-          onClick={(event) => {
-            const start = pointer.current;
-            pointer.current = null;
-            if (selecting && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6) {
-              setPick(renderer.current?.pick(event.clientX, event.clientY));
-            }
-          }}>
+        <div className="model-viewport" ref={viewport} tabIndex={0} aria-label="Character model preview">
           {!inspection && <div className="placeholder">{error ?? "Loading 3D preview…"}</div>}
         </div>
       </div>
-      {inspection && editor && (
-        <label className="filter-toggle">
-          <input type="checkbox" checked={selecting} onChange={(event) => setSelecting(event.target.checked)} />
-          Select texture area
-        </label>
-      )}
-      {inspection && editor && (
-        <TextureEditor outputId={editor.id} filename={editor.filename} pick={pick} disabled={editor.disabled} reload={editor.reload} />
-      )}
       {inspection && (
         <div className="row character-preview-controls">
           {inspection.joints.length > 0 && (

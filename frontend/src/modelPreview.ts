@@ -1,7 +1,7 @@
 import {
   AmbientLight, AnimationMixer, Bone, Box3, DirectionalLight, Group, Material, Mesh, MeshStandardMaterial,
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Scene, ShadowMaterial,
-  Raycaster, SkeletonHelper, Sphere, Texture, Vector2, Vector3, WebGLRenderer,
+  CanvasTexture, type Intersection, Matrix3, Raycaster, SkeletonHelper, Sphere, Texture, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -120,11 +120,23 @@ export function createModelComparison(host: HTMLElement) {
         render();
       };
     },
-    pick(clientX: number, clientY: number) {
+    pick(clientX: number, clientY: number, atlasRadius = 96) {
       for (const view of views) {
-        const found = view.pick(clientX, clientY);
+        const found = view.pick(clientX, clientY, atlasRadius);
         if (found) return found;
       }
+    },
+    highlight(pick: TexturePick | undefined, atlasRadius: number) {
+      for (const view of views) view.highlight(pick, atlasRadius);
+      render();
+    },
+    setBaseColor(imageIndex: number, image: CanvasImageSource | undefined) {
+      for (const view of views) view.setBaseColor(imageIndex, image);
+      render();
+    },
+    baseColors() {
+      for (const view of views) return view.baseColors();
+      return [];
     },
     setSkeleton(visible: boolean) {
       for (const view of views) view.setSkeleton(visible);
@@ -173,7 +185,13 @@ export function createModelComparison(host: HTMLElement) {
 type ModelView = ReturnType<typeof createModelView>;
 
 export type ModelInspection = { joints: string[]; duration: number };
-export type TexturePick = { imageIndex: number; u: number; v: number; image: CanvasImageSource };
+export type TexturePick = {
+  imageIndex: number; u: number; v: number; image: CanvasImageSource;
+  /** On-screen radius in pixels of the requested atlas radius at the picked point. */
+  screenRadius: number;
+  /** Hit mesh, hit point in its local space and local units per atlas pixel (for 3D selection). */
+  mesh: Mesh; local: Vector3; texel: number;
+};
 
 function createModelView(
   host: HTMLElement, url: string, onLoad: (hasTextures: boolean, inspection: ModelInspection) => void, onError: () => void,
@@ -210,6 +228,8 @@ function createModelView(
   let hasTextures = false;
   let parser: GLTF["parser"] | undefined;
   const raycaster = new Raycaster();
+  const baseMaps: { material: MeshStandardMaterial; map: Texture; imageIndex: number; meshes: Mesh[]; canvas?: HTMLCanvasElement; overlay?: CanvasTexture;
+    shown?: CanvasImageSource; mark?: { pick: TexturePick; radius: number } }[] = [];
   let skeleton: SkeletonHelper | undefined;
   let mixer: AnimationMixer | undefined;
   let playing = false;
@@ -259,6 +279,16 @@ function createModelView(
       meshes.set(object, object.material);
       object.castShadow = object.receiveShadow = true;
     });
+    for (const [mesh, original] of meshes) {
+      for (const material of (Array.isArray(original) ? original : [original]) as MeshStandardMaterial[]) {
+        const index = material.map ? parser.associations.get(material.map)?.textures : undefined;
+        const source = index === undefined ? undefined : parser.json.textures?.[index]?.source;
+        if (!material.map || source === undefined) continue;
+        const existing = baseMaps.find((base) => base.material === material);
+        if (existing) existing.meshes.push(mesh);
+        else baseMaps.push({ material, map: material.map, imageIndex: source, meshes: [mesh] });
+      }
+    }
     const bounds = new Box3().setFromObject(gltf.scene);
     const { center, radius } = bounds.getBoundingSphere(new Sphere());
     if (bounds.isEmpty() || !Number.isFinite(radius) || radius <= 0) throw new Error("The model is empty");
@@ -291,6 +321,56 @@ function createModelView(
   }
   void load().catch(() => { if (!abort.signal.aborted) onError(); });
 
+  /** Shows the base color (an alternative version and/or the selection marker) on a material. */
+  function paint(base: (typeof baseMaps)[number]) {
+    const source = base.shown ?? (base.mark ? (base.map.image as CanvasImageSource) : undefined);
+    if (!source) {
+      if (base.overlay) { base.overlay.dispose(); base.overlay = undefined; base.material.map = base.map; base.material.needsUpdate = true; }
+      return;
+    }
+    const { width, height } = source as unknown as { width: number; height: number };
+    const canvas = base.canvas ??= document.createElement("canvas");
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    const context = canvas.getContext("2d")!;
+    context.clearRect(0, 0, width, height);
+    context.drawImage(source, 0, 0, width, height);
+    if (base.mark) {
+      const { pick, radius } = base.mark;
+      const geometry = pick.mesh.geometry;
+      const position = geometry.getAttribute("position"), uv = geometry.getAttribute("uv");
+      const index = geometry.getIndex();
+      const count = index ? index.count : position.count;
+      const limit = pick.texel * radius;
+      const vertex = (i: number) => (index ? index.getX(i) : i);
+      const near = new Vector3();
+      context.fillStyle = "rgba(0, 220, 80, 0.5)";
+      context.beginPath();
+      for (let i = 0; i + 2 < count; i += 3) {
+        const ids = [vertex(i), vertex(i + 1), vertex(i + 2)];
+        if (!ids.some((id) => near.fromBufferAttribute(position, id).distanceTo(pick.local) <= limit)) continue;
+        ids.forEach((id, corner) => {
+          const x = uv.getX(id) * width, y = uv.getY(id) * height;
+          if (corner === 0) context.moveTo(x, y); else context.lineTo(x, y);
+        });
+        context.closePath();
+      }
+      context.fill();
+    }
+    if (!base.overlay || base.overlay.image !== canvas) {
+      base.overlay?.dispose();
+      const overlay = new CanvasTexture(canvas);
+      overlay.flipY = base.map.flipY;
+      overlay.colorSpace = base.map.colorSpace;
+      overlay.wrapS = base.map.wrapS;
+      overlay.wrapT = base.map.wrapT;
+      overlay.channel = base.map.channel;
+      base.overlay = overlay;
+      base.material.map = overlay;
+      base.material.needsUpdate = true;
+    }
+    base.overlay.needsUpdate = true;
+  }
+
   return {
     host, scene, camera, controls,
     get loaded() { return loaded; },
@@ -309,7 +389,7 @@ function createModelView(
       test = bone ? { bone, rest: bone.quaternion.clone() } : undefined;
       bone?.rotateZ(degrees * Math.PI / 180);
     },
-    pick(clientX: number, clientY: number): TexturePick | undefined {
+    pick(clientX: number, clientY: number, atlasRadius: number): TexturePick | undefined {
       if (!parser) return;
       const bounds = host.getBoundingClientRect();
       raycaster.setFromCamera(new Vector2(
@@ -326,7 +406,30 @@ function createModelView(
       const source = index === undefined ? undefined : parser.json.textures?.[index]?.source;
       const image = map?.image as CanvasImageSource | undefined;
       if (source === undefined || !image) return;
-      return { imageIndex: source, u: hit.uv.x, v: hit.uv.y, image };
+      const size = texelSize(hit, image);
+      const perPixel = 2 * Math.tan((camera.fov * Math.PI) / 360) * hit.distance / bounds.height;
+      return {
+        imageIndex: source, u: hit.uv.x, v: hit.uv.y, image,
+        screenRadius: Math.min(Math.max(size ? atlasRadius * size.world / perPixel : 24, 6), 400),
+        mesh: hit.object as Mesh, local: (hit.object as Mesh).worldToLocal(hit.point.clone()), texel: size?.local ?? 0,
+      };
+    },
+    highlight(pick: TexturePick | undefined, atlasRadius: number) {
+      for (const base of baseMaps) {
+        const active = pick && pick.texel > 0 && base.imageIndex === pick.imageIndex && base.meshes.includes(pick.mesh);
+        base.mark = active ? { pick, radius: atlasRadius } : undefined;
+        paint(base);
+      }
+    },
+    setBaseColor(imageIndex: number, image: CanvasImageSource | undefined) {
+      for (const base of baseMaps) {
+        if (base.imageIndex !== imageIndex) continue;
+        base.shown = image;
+        paint(base);
+      }
+    },
+    baseColors() {
+      return baseMaps.map((base) => ({ imageIndex: base.imageIndex, image: base.map.image as CanvasImageSource }));
     },
     dispose() {
       abort.abort();
@@ -339,4 +442,27 @@ function createModelView(
       floor.material.dispose();
     },
   };
+}
+
+/** Size of one atlas pixel on the surface at a hit, in mesh-local and world units. */
+function texelSize(hit: Intersection, image: CanvasImageSource) {
+  const mesh = hit.object as Mesh;
+  const face = hit.face;
+  const position = mesh.geometry.getAttribute("position");
+  const uv = mesh.geometry.getAttribute("uv");
+  if (!face || !uv) return;
+  const { width, height } = image as unknown as { width: number; height: number };
+  const point = (index: number) => new Vector3().fromBufferAttribute(position, index);
+  const [a, b, c] = [face.a, face.b, face.c].map(point);
+  const du1 = uv.getX(face.b) - uv.getX(face.a), dv1 = uv.getY(face.b) - uv.getY(face.a);
+  const du2 = uv.getX(face.c) - uv.getX(face.a), dv2 = uv.getY(face.c) - uv.getY(face.a);
+  const determinant = du1 * dv2 - du2 * dv1;
+  if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-12) return;
+  const e1 = b.clone().sub(a), e2 = c.clone().sub(a);
+  const tangent = e1.clone().multiplyScalar(dv2).sub(e2.clone().multiplyScalar(dv1)).divideScalar(determinant);
+  const bitangent = e2.clone().multiplyScalar(du1).sub(e1.clone().multiplyScalar(du2)).divideScalar(determinant);
+  const local = (tangent.length() / width + bitangent.length() / height) / 2;
+  const linear = new Matrix3().setFromMatrix4(mesh.matrixWorld);
+  const world = (tangent.applyMatrix3(linear).length() / width + bitangent.applyMatrix3(linear).length() / height) / 2;
+  return { local, world };
 }
