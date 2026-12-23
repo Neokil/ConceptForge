@@ -119,10 +119,6 @@ td.thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px;
 .model-viewport .placeholder { position: absolute; inset: 0; aspect-ratio: auto; }
 .model-viewport:active { cursor: grabbing; }
 .model-view-controls { margin-top: 0.6rem; }
-.character-angle { text-transform: capitalize; }
-.character-artifact { margin: 0.6rem 0; }
-.character-artifact > img { display: block; width: 100%; margin: 0.6rem 0; }
-.character-preview-controls { margin-bottom: 0.6rem; }
 .model-viewport.selecting { cursor: crosshair; }
 .model-review .review { margin-top: 0.8rem; }
 .iteration { margin-bottom: 1rem; }
@@ -157,7 +153,6 @@ nav a.service { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85
 .timeline-step.current .timeline-dot { border-color: var(--accent); color: var(--accent); }
 .timeline-dot.busy { animation: pulse 1.6s infinite; }
 .timeline-label { font-size: 0.85rem; text-align: center; }
-.front-thumb { height: 120px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 0.8rem; background: #000; }
 .failure { margin: 0.6rem 0; }
 .dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; z-index: 20; animation: step-in 0.2s ease both; }
 .dialog { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 1.4rem 1.6rem; max-width: 520px; animation: dialog-in 0.22s ease both; }

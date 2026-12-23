@@ -150,10 +150,7 @@ async fn start_entry(
     let now = db::now();
     if entry.status == EntryStatus::Failed
         && let Some(job) = &latest_job
-        && matches!(
-            job.step,
-            JobStep::Finalize | JobStep::Models | JobStep::Character
-        )
+        && matches!(job.step, JobStep::Finalize | JobStep::Models)
     {
         state.cancel_requests.lock().unwrap().remove(&job.id);
         sqlx::query("UPDATE jobs SET status = 'queued', error = NULL, attempts = attempts + 1, updated_at = ? WHERE id = ?")
@@ -268,12 +265,6 @@ pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
         .context("concept not found")?;
     let images = db::images_of(db, iteration.id).await?;
     let models = db::models_of(db, iteration.id).await?;
-    let character_outputs = if entry.entry_type == crate::character::EntryType::Character {
-        crate::character::outputs(db, iteration.id).await?
-    } else {
-        Vec::new()
-    };
-
     let input = iteration_input(db, &iteration).await?;
     let configuration: Value = serde_json::from_str(&iteration.configuration)?;
     let changes_made: Value = serde_json::from_str(&iteration.changes_made)?;
@@ -288,8 +279,6 @@ pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
             "number": entry.number,
             "title": iteration.title,
             "description": iteration.description,
-            "type": entry.entry_type,
-            "animations": entry.animations,
         },
         "iteration": {
             "number": iteration.number,
@@ -326,7 +315,6 @@ pub async fn write_metadata(state: &AppState, iteration_id: i64) -> Result<()> {
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "error": iteration.error,
-        "character_outputs": character_outputs,
     });
     let path = entry_path(&settings, &concept, &entry)?
         .join(output::meta_filename(entry.number, iteration.number));

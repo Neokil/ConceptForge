@@ -1,7 +1,5 @@
 mod api;
 mod approval;
-mod character;
-mod character_worker;
 mod db;
 mod frontend;
 mod generation;
@@ -9,7 +7,6 @@ mod idle_models;
 mod model_quality;
 mod output;
 mod providers;
-mod rig_names;
 mod settings;
 mod worker;
 mod workflow;

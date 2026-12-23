@@ -6,7 +6,6 @@ export function nextReviewEntry(entries: EntrySummary[], entryId: number, models
   const current = entries.find(({ entry }) => entry.id === entryId)?.entry.number ?? 0;
   const waiting = entries.map(({ entry }) => entry)
     .filter((entry) => entry.id !== entryId && (entry.status === "model_review"
-      || (entry.entry_type === "character" && entry.status === "images_accepted")
       || (!modelsOnly && entry.status === "review")));
   return { next: waiting.find((entry) => entry.number > current) ?? waiting[0], count: waiting.length };
 }

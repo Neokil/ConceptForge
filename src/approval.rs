@@ -53,11 +53,6 @@ pub async fn finalize(
             }
         }
         if old.id != iteration.id {
-            for artifact in crate::character::outputs(db, old.id).await? {
-                if let Some(filename) = artifact.filename {
-                    output::remove_file(&dir.join(filename))?;
-                }
-            }
             output::remove_file(&dir.join(output::meta_filename(entry.number, old.number)))?;
         }
     }
@@ -100,24 +95,6 @@ pub async fn finalize(
         .execute(&mut *tx)
         .await?;
 
-    // A single-image character goes straight on to modeling and rigging.
-    if entry.entry_type == crate::character::EntryType::Character
-        && entry.character_model_mode == crate::character::CharacterModelMode::SingleImage
-    {
-        crate::character::enqueue(
-            &mut tx,
-            entry.id,
-            iteration.id,
-            crate::character::NewOutput {
-                kind: crate::character::CharacterOutputKind::Rig,
-                name: "rig",
-                prompt: None,
-                mode: Some(entry.character_model_mode),
-                rig_id: None,
-            },
-        )
-        .await?;
-    }
     let queued = queue_ready_models(&mut tx, Some(concept.id)).await?;
     tx.commit().await?;
     for entry_id in queued {
@@ -126,7 +103,7 @@ pub async fn finalize(
     Ok(())
 }
 
-/// Starts the model stage for every image-approved object, including older imports.
+/// Starts the model stage for every image-approved entry, including older imports.
 pub async fn queue_ready_models(
     tx: &mut sqlx::SqliteConnection,
     concept_id: Option<i64>,
@@ -134,7 +111,6 @@ pub async fn queue_ready_models(
     let candidates: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT e.id, i.id FROM entries e JOIN iterations i ON i.entry_id = e.id
          WHERE (?1 IS NULL OR e.concept_id = ?1) AND e.status = 'images_accepted'
-           AND e.entry_type = 'object'
            AND i.number = (SELECT MAX(number) FROM iterations WHERE entry_id = e.id)
            AND EXISTS (SELECT 1 FROM images img WHERE img.iteration_id = i.id AND img.selected
                         AND img.status = 'done' AND NOT img.models_discarded AND NOT EXISTS (
@@ -178,7 +154,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn approved_objects_queue_models_without_waiting_for_their_collection() {
+    async fn approved_entries_queue_models_without_waiting_for_their_collection() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -194,7 +170,6 @@ mod tests {
                          (3, 2, 2, 'Three', '', 'review', '2', '{}', '', ''),
                          (4, 1, 2, 'Traveller', '', 'images_accepted', '2', '{}', '', ''),
                          (5, 1, 3, 'Scout', '', 'pending', '3', '{}', '', '');
-             UPDATE entries SET entry_type = 'character' WHERE id IN (4, 5);
              INSERT INTO iterations (id, entry_id, number, title, description, configuration, status, created_at)
                   VALUES (1, 1, 1, 'One', '', '{}', 'review', ''),
                          (2, 2, 1, 'Two', '', '{}', 'review', ''),
@@ -211,7 +186,10 @@ mod tests {
         .await
         .unwrap();
         let mut tx = db.begin().await.unwrap();
-        assert_eq!(queue_ready_models(&mut tx, None).await.unwrap(), vec![1, 2]);
+        assert_eq!(
+            queue_ready_models(&mut tx, None).await.unwrap(),
+            vec![1, 4, 2]
+        );
         assert!(queue_ready_models(&mut tx, None).await.unwrap().is_empty());
         tx.commit().await.unwrap();
         assert_eq!(

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, characterOutputUrl, modelUrl, type TextureModel } from "../api";
+import { api, modelUrl, type TextureModel } from "../api";
 import { ErrorText } from "../components/common";
 import type { createModelComparison, TexturePick } from "../modelPreview";
 
@@ -74,7 +74,7 @@ export function TexturePage() {
   const [collection, setCollection] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
-  const [open, setOpen] = useState<{ kind: string; id: number }>();
+  const [open, setOpen] = useState<number>();
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => api.textureModels().then(setModels).catch((failure: Error) => setError(failure.message)), []);
@@ -89,7 +89,7 @@ export function TexturePage() {
   }, [models, collection, search]);
   const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
   const shown = matches.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
-  const model = models?.find((candidate) => candidate.kind === open?.kind && candidate.id === open.id);
+  const model = models?.find((candidate) => candidate.id === open);
 
   // Keep the page in range when filters shrink the list.
   useEffect(() => { if (page >= pages) setPage(pages - 1); }, [page, pages]);
@@ -120,7 +120,7 @@ export function TexturePage() {
           {matches.length === 0 ? <p className="hint">Nothing matches these filters.</p> : (
             <div className="texture-cards">
               {shown.map((item) => (
-                <button key={`${item.kind}:${item.id}`} className="texture-card" onClick={() => setOpen({ kind: item.kind, id: item.id })}>
+                <button key={item.id} className="texture-card" onClick={() => setOpen(item.id)}>
                   {item.preview ? <img src={item.preview} alt="" loading="lazy" /> : <div className="placeholder">No preview</div>}
                   <strong>{item.entry}</strong>
                   <span>{item.label}{item.has_backup ? " · improved" : ""}</span>
@@ -145,7 +145,7 @@ export function TexturePage() {
               <h2>{model.entry} · {model.label}</h2>
               <button onClick={() => setOpen(undefined)}>Close</button>
             </div>
-            <Workspace key={`${model.kind}:${model.id}:${model.filename}`} model={model} reload={load} />
+            <Workspace key={`${model.id}:${model.filename}`} model={model} reload={load} />
           </div>
         </div>
       )}
@@ -178,7 +178,7 @@ function Workspace({ model, reload }: { model: TextureModel; reload: () => Promi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const url = `${model.kind === "character" ? characterOutputUrl(model.id) : modelUrl(model.id)}?v=${encodeURIComponent(model.filename)}`;
+  const url = `${modelUrl(model.id)}?v=${encodeURIComponent(model.filename)}`;
   const original = atlas?.original;
   const current = base ?? original;
   const versions: Version[] = original ? [
@@ -258,7 +258,7 @@ function Workspace({ model, reload }: { model: TextureModel; reload: () => Promi
     form.set("image", await toBlob(original), "texture.png");
     form.set("strength", String(strength));
     form.set("scale", String(scale));
-    const result = await api.upscaleTexture(model.kind, model.id, form);
+    const result = await api.upscaleTexture(model.id, form);
     const image = await loadImage(`data:image/png;base64,${result.images[0]}`);
     const upscaled = copyOf(image);
     setVariants([upscaled]);
@@ -273,7 +273,7 @@ function Workspace({ model, reload }: { model: TextureModel; reload: () => Promi
     form.set("image", await toBlob(area.crop), "crop.png");
     form.set("mask", await toBlob(area.flux), "mask.png");
     form.set("prompt", prompt);
-    const result = await api.refineTexture(model.kind, model.id, form);
+    const result = await api.refineTexture(model.id, form);
     const made: HTMLCanvasElement[] = [];
     for (const encoded of result.images) {
       const patch = newCanvas(area.side, area.side);
@@ -310,13 +310,13 @@ function Workspace({ model, reload }: { model: TextureModel; reload: () => Promi
       form.set("image", await toBlob(chosen.canvas), "texture.png");
       form.set("image_index", String(atlas.imageIndex));
       form.set("revision", model.filename);
-      await api.applyTexture(model.kind, model.id, form);
+      await api.applyTexture(model.id, form);
       await reload();
     });
   };
 
   const restore = () => run(async () => {
-    await api.revertTexture(model.kind, model.id);
+    await api.revertTexture(model.id);
     await reload();
   });
 

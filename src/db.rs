@@ -84,7 +84,6 @@ pub enum JobStep {
     Images,
     Finalize,
     Models,
-    Character,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, TS)]
@@ -114,10 +113,6 @@ pub struct Entry {
     pub created_at: String,
     pub updated_at: String,
     pub model_quality: crate::model_quality::ModelQuality,
-    pub entry_type: crate::character::EntryType,
-    pub character_model_mode: crate::character::CharacterModelMode,
-    #[sqlx(json)]
-    pub animations: Vec<crate::character::RequiredAnimation>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

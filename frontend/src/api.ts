@@ -1,7 +1,6 @@
 // Thin wrappers around the backend API (docs/product.md §8.4).
 import type { AcceptReview } from "./bindings/AcceptReview";
 import type { ApproveModels } from "./bindings/ApproveModels";
-import type { CharacterModelMode } from "./bindings/CharacterModelMode";
 import type { ConceptDetails } from "./bindings/ConceptDetails";
 import type { ConceptSummary } from "./bindings/ConceptSummary";
 import type { ConceptUpdate } from "./bindings/ConceptUpdate";
@@ -9,7 +8,6 @@ import type { EntryDetails } from "./bindings/EntryDetails";
 import type { EntryUpdate } from "./bindings/EntryUpdate";
 import type { Event } from "./bindings/Event";
 import type { GenerateResult } from "./bindings/GenerateResult";
-import type { GenerateCharacter } from "./bindings/GenerateCharacter";
 import type { ImportResult } from "./bindings/ImportResult";
 import type { ModelReview } from "./bindings/ModelReview";
 import type { ModelQuality } from "./bindings/ModelQuality";
@@ -61,17 +59,11 @@ export const api = {
 
   entry: (id: number) => request<EntryDetails>("GET", `/entries/${id}`),
   updateEntry: (id: number, update: EntryUpdate) => request<unknown>("PATCH", `/entries/${id}`, update),
-  setCharacterModelMode: (id: number, mode: CharacterModelMode) =>
-    request<null>("PUT", `/entries/${id}/character-model-mode`, mode),
-  generateCharacter: (id: number, input: GenerateCharacter) =>
-    request<null>("POST", `/entries/${id}/character`, input),
   textureModels: () => request<TextureModel[]>("GET", "/texture-improver/models"),
-  refineTexture: (kind: string, id: number, form: FormData) => request<{ images: string[] }>("POST", `/texture-improver/${kind}/${id}/refine`, form),
-  upscaleTexture: (kind: string, id: number, form: FormData) => request<{ images: string[] }>("POST", `/texture-improver/${kind}/${id}/upscale`, form),
-  applyTexture: (kind: string, id: number, form: FormData) => request<{ filename: string }>("PUT", `/texture-improver/${kind}/${id}/texture`, form),
-  revertTexture: (kind: string, id: number) => request<{ filename: string }>("POST", `/texture-improver/${kind}/${id}/revert`),
-  approveCharacterOutput: (id: number, approved: boolean) =>
-    request<null>("POST", `/character-outputs/${id}/approve`, { approved }),
+  refineTexture: (id: number, form: FormData) => request<{ images: string[] }>("POST", `/texture-improver/${id}/refine`, form),
+  upscaleTexture: (id: number, form: FormData) => request<{ images: string[] }>("POST", `/texture-improver/${id}/upscale`, form),
+  applyTexture: (id: number, form: FormData) => request<{ filename: string }>("PUT", `/texture-improver/${id}/texture`, form),
+  revertTexture: (id: number) => request<{ filename: string }>("POST", `/texture-improver/${id}/revert`),
   setModelQuality: (id: number, quality: ModelQuality) =>
     request<null>("PUT", `/entries/${id}/model-quality`, quality),
   deleteEntry: (id: number) => request<null>("DELETE", `/entries/${id}`),
@@ -91,7 +83,6 @@ export const api = {
 
 export const imageUrl = (id: number) => `/api/images/${id}`;
 export const modelUrl = (id: number) => `/api/models/${id}`;
-export const characterOutputUrl = (id: number) => `/api/character-outputs/${id}`;
 
 // One shared EventSource for all components.
 type Listener = (event: Event) => void;
@@ -111,6 +102,6 @@ export function subscribe(listener: Listener): () => void {
 }
 
 export type TextureModel = {
-  kind: "character" | "object"; id: number; entry_id: number; collection: string; entry: string;
+  id: number; entry_id: number; collection: string; entry: string;
   label: string; filename: string; has_backup: boolean; preview: string | null;
 };

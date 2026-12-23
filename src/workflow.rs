@@ -93,7 +93,7 @@ pub struct GenerationParams {
     pub models: BTreeMap<String, String>,
 }
 
-pub fn character_angle(reference: &str, params: &GenerationParams) -> Result<Value> {
+pub fn reference_edit(reference: &str, params: &GenerationParams) -> Result<Value> {
     let standard = Workflow {
         id: "flux-klein/standard".into(),
         graph: serde_json::from_str(include_str!("../workflows/flux-klein/standard.json"))?,
@@ -111,7 +111,7 @@ pub fn character_angle(reference: &str, params: &GenerationParams) -> Result<Val
 }
 
 pub fn texture_patch(reference: &str, mask: &str, prompt: String, seed: i64) -> Result<Value> {
-    let mut graph = character_angle(
+    let mut graph = reference_edit(
         reference,
         &GenerationParams {
             positive_prompt: prompt,

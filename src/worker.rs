@@ -90,10 +90,7 @@ pub async fn run(state: Arc<AppState>) {
                 let _gpu = state.gpu.lock().await;
                 // Dropping `process` on cancellation aborts any request in flight.
                 let process = process(&state, &job, &mut comfy_used, &mut modly_used);
-                let result = if matches!(
-                    job.step,
-                    JobStep::Finalize | JobStep::Models | JobStep::Character
-                ) {
+                let result = if matches!(job.step, JobStep::Finalize | JobStep::Models) {
                     // Modly cancellation is checked between requests, so a submitted run ID
                     // is saved before the worker handles the cancellation.
                     Some(process.await)
@@ -179,12 +176,6 @@ pub(crate) async fn cancel_requested(state: &AppState, job_id: i64) {
 /// Stops a job: removes its submitted prompts from ComfyUI and marks it cancelled.
 /// Generated images are kept; a retry continues with the missing ones.
 pub async fn cancel(state: &AppState, job: &Job) -> Result<()> {
-    if job.step == JobStep::Character {
-        if let Err(error) = crate::character_worker::cancel(state, job).await {
-            tracing::warn!("could not cancel character provider run: {error:#}");
-        }
-        return fail(state, job, JobStatus::Cancelled, "Cancelled by user").await;
-    }
     if job.step == JobStep::Models {
         let settings = settings::load(&state.db).await?;
         for model in db::models_of(&state.db, job.iteration_id)
@@ -318,12 +309,6 @@ async fn process(
             tx.commit().await?;
             state.emit(iteration.entry_id).await;
             return Ok(());
-        }
-        JobStep::Character => {
-            return crate::character_worker::process(
-                state, job, &iteration, comfy_used, modly_used,
-            )
-            .await;
         }
     }
     generation::write_metadata(state, iteration.id).await?;
@@ -564,7 +549,6 @@ async fn revise_reference(
                 previous: Some(previous),
                 negative_prompt_supported: workflow.mapping.negative_prompt.is_some(),
                 exclude_ground: settings.exclude_ground,
-                character_front: false,
             };
             let prompt = Ollama::new(&settings.ollama)
                 .generate_prompt(&config.prompt_llm, &ctx)
@@ -909,7 +893,6 @@ async fn prompt_step(
         previous,
         negative_prompt_supported: workflow.mapping.negative_prompt.is_some(),
         exclude_ground: settings.exclude_ground,
-        character_front: entry.entry_type == crate::character::EntryType::Character,
     };
 
     if *comfy_used {
@@ -1142,26 +1125,7 @@ async fn fail(state: &AppState, job: &Job, status: JobStatus, error: &str) -> Re
         .bind(job.iteration_id)
         .fetch_one(&mut *tx)
         .await?;
-    // A failed clip is shown on the clip itself; it must not block the other clips.
-    let clip_failure: bool = job.step == JobStep::Character
-        && sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM character_outputs WHERE job_id = ? AND kind = 'animation')",
-        )
-        .bind(job.id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if clip_failure {
-        if let Some(entry) = db::entry(db, entry_id).await? {
-            let settled =
-                crate::character::settled_status(&mut tx, &entry, job.iteration_id, job.id).await?;
-            sqlx::query("UPDATE entries SET status = ?, updated_at = ? WHERE id = ?")
-                .bind(settled)
-                .bind(db::now())
-                .bind(entry_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-    } else if job.idle_model_id.is_none() {
+    if job.idle_model_id.is_none() {
         sqlx::query("UPDATE entries SET status = 'failed', updated_at = ? WHERE id = ?")
             .bind(db::now())
             .bind(entry_id)
@@ -1187,10 +1151,8 @@ mod retry_tests {
         assert!(is_transient(
             "connecting to Ollama: error sending request: operation timed out"
         ));
-        assert!(!is_transient(
-            "Kimodo could not animate this rig: Required humanoid joints could not be mapped"
-        ));
+        assert!(!is_transient("Variant 2: Modly returned an invalid mesh"));
         assert!(!is_transient("Cancelled by user"));
-        assert!(!is_transient("UniRig: out of memory"));
+        assert!(!is_transient("Modly: out of memory"));
     }
 }

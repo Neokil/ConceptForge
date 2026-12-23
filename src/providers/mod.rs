@@ -18,7 +18,6 @@ pub struct PromptContext {
     pub previous: Option<PreviousIteration>,
     pub negative_prompt_supported: bool,
     pub exclude_ground: bool,
-    pub character_front: bool,
 }
 
 pub struct PreviousIteration {

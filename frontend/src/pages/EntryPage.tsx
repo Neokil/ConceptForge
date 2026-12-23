@@ -4,14 +4,12 @@ import type { GenerationConfig } from "../bindings/GenerationConfig";
 import type { IterationDetails } from "../bindings/IterationDetails";
 import type { Job } from "../bindings/Job";
 import type { ModelQuality } from "../bindings/ModelQuality";
-import type { RequiredAnimation } from "../bindings/RequiredAnimation";
 import type { WorkflowDetails } from "../bindings/WorkflowDetails";
 import { ConfigEditor } from "../components/ConfigEditor";
-import { CharacterPipeline } from "../components/CharacterPipeline";
 import { nextReviewEntry } from "../components/NextEntryButton";
 import { ModelReviewPanel } from "../components/ModelReviewPanel";
 import { CollectionDialog, type Step, StepTimeline } from "../components/StepTimeline";
-import { ErrorText, JobProgress, StatusBadge, displayStatus, action } from "../components/common";
+import { ErrorText, JobProgress, StatusBadge, action } from "../components/common";
 import { useEvents, useLoader } from "../hooks";
 
 const qualityLabels: Record<ModelQuality, string> = {
@@ -25,11 +23,6 @@ const objectSteps: Step[] = [
   { id: "images", label: "Images" },
   { id: "models", label: "3D model" },
 ];
-const characterSteps: Step[] = [
-  { id: "images", label: "Front reference" },
-  { id: "rig", label: "Model & rig" },
-  { id: "animations", label: "Animations" },
-];
 
 export function EntryPage({ id }: { id: number }) {
   const { data, error: loadError, reload } = useLoader(() => api.entry(id), [id]);
@@ -42,7 +35,7 @@ export function EntryPage({ id }: { id: number }) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [feedback, setFeedback] = useState("");
   const [editing, setEditing] = useState<{
-    title: string; description: string; folder: string; animations: RequiredAnimation[];
+    title: string; description: string; folder: string;
   } | null>(null);
   const [showConfig, setShowConfig] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,7 +65,6 @@ export function EntryPage({ id }: { id: number }) {
 
   if (!data || !config) return <ErrorText error={loadError} />;
   const { entry, concept } = data;
-  const character = entry.entry_type === "character";
   const configDirty = JSON.stringify(config) !== JSON.stringify(data.config);
   const inReview = entry.status === "review" && latest?.status === "review";
   const generatingExtra = !!job?.idle_model_id && (job.status === "queued" || job.status === "running");
@@ -81,13 +73,12 @@ export function EntryPage({ id }: { id: number }) {
   const canReviewModels = entry.status === "model_review" || generatingModels || (entry.status === "failed" && job?.step === "models");
 
   // Which step of the process the entry is in.
-  const steps = character ? characterSteps : objectSteps;
-  const activeRig = data.character_outputs.find((output) => output.kind === "rig" && output.approved);
+  const steps = objectSteps;
   const complete = entry.status === "accepted";
   const working = entry.status === "generating" || entry.status === "failed";
   const imageStep = entry.status === "pending" || entry.status === "review"
     || (working && (!job || job.step === "prompt" || job.step === "images" || job.step === "finalize"));
-  const stepIndex = complete ? steps.length - 1 : imageStep ? 0 : character ? (activeRig ? 2 : 1) : 1;
+  const stepIndex = complete ? steps.length - 1 : imageStep ? 0 : 1;
   const step = steps[stepIndex].id;
 
   const advanceReview = async (modelsOnly = false) => {
@@ -106,14 +97,13 @@ export function EntryPage({ id }: { id: number }) {
     }
     reload();
   };
-  const canRevert = (index: number) => !locked && (index < stepIndex || (complete && index === stepIndex && !character));
+  const canRevert = (index: number) => !locked && (index < stepIndex || (complete && index === stepIndex));
   const goBack = async (index: number) => {
     const target = steps[index].label;
     if (!confirm(`Go back to “${target}”? Later results stay available until you approve this step again.`)) return;
     setError(null);
     try {
       if (index === 0) await api.reopenEntry(id);
-      else if (character && activeRig) await api.approveCharacterOutput(activeRig.id, false);
       else await api.reopenModels(id);
       reload();
     } catch (failure) {
@@ -160,7 +150,6 @@ export function EntryPage({ id }: { id: number }) {
   const saveEdit = action(setError, async () => {
     await api.updateEntry(id, {
       title: editing!.title, description: editing!.description, folder_name: editing!.folder,
-      animations: character ? editing!.animations : undefined,
     });
     setEditing(null);
   }, reload);
@@ -170,7 +159,7 @@ export function EntryPage({ id }: { id: number }) {
     window.location.hash = `#/concepts/${concept.id}`;
   });
   const toggle = (variant: number) => {
-    const next = new Set(character ? [] : selected);
+    const next = new Set(selected);
     if (selected.has(variant)) next.delete(variant);
     else next.add(variant);
     setSelected(next);
@@ -182,7 +171,7 @@ export function EntryPage({ id }: { id: number }) {
       {job?.status === "cancelled" ? (
         <p className="hint">Generation cancelled. Completed outputs are kept.</p>
       ) : (
-        <p className="error">{job?.step === "character" ? "Character generation" : job?.step === "models" ? "3D generation" : job?.step === "finalize" ? "Finalizing approval" : "Image generation"} failed: {job?.error ?? latest?.error}</p>
+        <p className="error">{job?.step === "models" ? "3D generation" : job?.step === "finalize" ? "Finalizing approval" : "Image generation"} failed: {job?.error ?? latest?.error}</p>
       )}
       <button className="primary" disabled={savingQuality} onClick={generate}>
         {job?.status === "cancelled" ? "Continue" : job?.step === "models" ? "Retry 3D models" : "Retry"}
@@ -190,7 +179,6 @@ export function EntryPage({ id }: { id: number }) {
     </div>
   );
   const progress = (entry.status === "generating" || generatingExtra) && <JobProgress job={job} />;
-  const approvedFront = latest?.images.find((image) => image.selected && image.status === "done");
 
   return (
     <div className="entry-page">
@@ -216,37 +204,6 @@ export function EntryPage({ id }: { id: number }) {
             <span>Folder name</span>
             <input value={editing.folder} onChange={(e) => setEditing({ ...editing, folder: e.target.value })} />
           </label>
-          {character && (
-            <fieldset className="wide">
-              <legend>Required animations</legend>
-              {editing.animations.map((animation, index) => {
-                const update = (changes: Partial<RequiredAnimation>) => setEditing({
-                  ...editing,
-                  animations: editing.animations.map((item, i) => i === index ? { ...item, ...changes } : item),
-                });
-                return (
-                  <div className="form-grid" key={index}>
-                    <label>
-                      <span>Animation name</span>
-                      <input value={animation.name} onChange={(event) => update({ name: event.target.value })} />
-                    </label>
-                    <label>
-                      <span>Animation prompt</span>
-                      <textarea rows={2} value={animation.prompt} onChange={(event) => update({ prompt: event.target.value })} />
-                    </label>
-                    <div className="wide">
-                      <button onClick={() => setEditing({ ...editing, animations: editing.animations.filter((_, i) => i !== index) })}>
-                        Remove animation {index + 1}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-              <button onClick={() => setEditing({ ...editing, animations: [...editing.animations, { name: "", prompt: "" }] })}>
-                Add animation
-              </button>
-            </fieldset>
-          )}
           <div className="row wide">
             <button className="primary" onClick={saveEdit}>
               Save
@@ -258,7 +215,7 @@ export function EntryPage({ id }: { id: number }) {
         <div className="header-row">
           <div>
             <h1>
-              {entry.number}. {entry.title} <StatusBadge status={displayStatus(entry)} />
+              {entry.number}. {entry.title} <StatusBadge status={entry.status} />
             </h1>
             <p className="description">{entry.description}</p>
           </div>
@@ -266,7 +223,7 @@ export function EntryPage({ id }: { id: number }) {
             <button onClick={action(setError, () => api.openFolder(id))}>Open folder</button>
             <button
               disabled={locked}
-              onClick={() => setEditing({ title: entry.title, description: entry.description, folder: entry.folder_name, animations: entry.animations })}
+              onClick={() => setEditing({ title: entry.title, description: entry.description, folder: entry.folder_name })}
             >
               Edit
             </button>
@@ -288,7 +245,7 @@ export function EntryPage({ id }: { id: number }) {
             <section>
               {entry.status === "pending" && (
                 <button className="primary" onClick={generate}>
-                  {character ? "Generate front reference" : "Generate"}
+                  Generate
                 </button>
               )}
               {progress}
@@ -308,16 +265,14 @@ export function EntryPage({ id }: { id: number }) {
                     <textarea rows={3} value={feedback} onChange={(e) => setFeedback(e.target.value)} />
                   </label>
                   <div className="row">
-                    <button className="primary" disabled={savingQuality || (character && selected.size !== 1)} onClick={accept}>
-                      {character ? "Approve front reference" : "Accept selected"}
+                    <button className="primary" disabled={savingQuality} onClick={accept}>
+                      Accept selected
                     </button>
                     <button onClick={generate}>Next iteration</button>
                     <button onClick={saveAndAdvance}>Save review</button>
                     <span className="hint">{selected.size} selected</span>
                   </div>
-                  <p className="hint">{character
-                    ? "Select one straight-on, full-body A-pose image. Approving it starts modeling and rigging."
-                    : "Approving the images starts 3D model generation right away."}</p>
+                  <p className="hint">Approving the images starts 3D model generation right away.</p>
                 </div>
               )}
             </section>
@@ -383,19 +338,6 @@ export function EntryPage({ id }: { id: number }) {
                 generatingModels={generatingModels} savingQuality={savingQuality} nextEntry={() => advanceReview(true)}
                 canReview={canReviewModels} />
             )}
-          </>
-        )}
-
-        {(step === "rig" || step === "animations") && (
-          <>
-            {approvedFront && (
-              <img className="front-thumb" src={imageUrl(approvedFront.id)} alt="Approved front reference" />
-            )}
-            {progress}
-            {failure}
-            <CharacterPipeline key={`${entry.id}-${latest?.id ?? ""}-${step}`} entryId={entry.id} savedMode={entry.character_model_mode}
-              stage={step === "animations" ? "animations" : "rig"} locked={locked && step !== "animations"} outputs={data.character_outputs}
-              animations={entry.animations} reload={reload} advance={() => advanceReview()} />
           </>
         )}
       </div>

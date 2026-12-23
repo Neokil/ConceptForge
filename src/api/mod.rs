@@ -1,6 +1,5 @@
 //! HTTP API (docs/product.md §8.4).
 
-mod characters;
 mod concepts;
 mod entries;
 mod events;
@@ -50,35 +49,18 @@ pub fn router(state: AppStateRef) -> Router {
         )
         .route("/api/entries/{id}/generate", post(entries::generate))
         .route(
-            "/api/entries/{id}/character-model-mode",
-            put(entries::set_character_model_mode),
-        )
-        .route("/api/entries/{id}/character", post(characters::generate))
-        .route("/api/character-outputs/{id}", get(characters::asset))
-        .route(
-            "/api/texture-improver/{kind}/{id}/refine",
+            "/api/texture-improver/{id}/refine",
             post(textures::refine).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route(
-            "/api/texture-improver/{kind}/{id}/upscale",
+            "/api/texture-improver/{id}/upscale",
             post(textures::upscale).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route("/api/texture-improver/models", get(textures::list))
+        .route("/api/texture-improver/{id}/revert", post(textures::revert))
         .route(
-            "/api/texture-improver/{kind}/{id}/revert",
-            post(textures::revert),
-        )
-        .route(
-            "/api/texture-improver/{kind}/{id}/texture",
+            "/api/texture-improver/{id}/texture",
             put(textures::apply).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
-        )
-        .route(
-            "/api/character-outputs/{id}/discard",
-            post(characters::discard),
-        )
-        .route(
-            "/api/character-outputs/{id}/approve",
-            post(characters::approve),
         )
         .route(
             "/api/entries/{id}/model-quality",

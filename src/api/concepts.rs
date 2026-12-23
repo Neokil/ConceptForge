@@ -21,7 +21,6 @@ pub struct StatusCounts {
     pub images_accepted: i64,
     pub model_review: i64,
     pub failed: i64,
-    pub failed_clips: i64,
     pub accepted: i64,
 }
 
@@ -33,21 +32,14 @@ pub struct ConceptSummary {
 }
 
 async fn counts(state: &AppStateRef, concept_id: i64) -> ApiResult<StatusCounts> {
-    let rows: Vec<(EntryStatus, crate::character::EntryType, i64)> =
-        sqlx::query_as("SELECT status, entry_type, COUNT(*) FROM entries WHERE concept_id = ? GROUP BY status, entry_type")
+    let rows: Vec<(EntryStatus, i64)> =
+        sqlx::query_as("SELECT status, COUNT(*) FROM entries WHERE concept_id = ? GROUP BY status")
             .bind(concept_id)
             .fetch_all(&state.db)
             .await?;
     let mut counts = StatusCounts::default();
-    for (status, kind, n) in rows {
+    for (status, n) in rows {
         counts.total += n;
-        // A character with an approved front reference is waiting for a rig or clip review.
-        let status = match (kind, status) {
-            (crate::character::EntryType::Character, EntryStatus::ImagesAccepted) => {
-                EntryStatus::ModelReview
-            }
-            (_, status) => status,
-        };
         *match status {
             EntryStatus::Pending => &mut counts.pending,
             EntryStatus::Generating => &mut counts.generating,
@@ -58,9 +50,6 @@ async fn counts(state: &AppStateRef, concept_id: i64) -> ApiResult<StatusCounts>
             EntryStatus::Accepted => &mut counts.accepted,
         } += n;
     }
-    counts.failed_clips = crate::character::failed_clips(&state.db, Some(concept_id))
-        .await?
-        .len() as i64;
     Ok(counts)
 }
 
@@ -97,8 +86,6 @@ pub struct ImportResult {
 struct Row {
     title: String,
     description: String,
-    entry_type: crate::character::EntryType,
-    animations: Vec<crate::character::RequiredAnimation>,
 }
 
 fn parse_csv(bytes: &[u8]) -> Result<(Vec<Row>, Vec<SkippedRow>), ApiError> {
@@ -121,8 +108,6 @@ fn parse_csv(bytes: &[u8]) -> Result<(Vec<Row>, Vec<SkippedRow>), ApiError> {
             "the CSV needs a header row with the columns `title` and `description`",
         ));
     };
-    let type_col = column("type");
-    let animations_col = column("animations");
     let mut rows = Vec::new();
     let mut skipped = Vec::new();
     for record in reader.records() {
@@ -156,49 +141,7 @@ fn parse_csv(bytes: &[u8]) -> Result<(Vec<Row>, Vec<SkippedRow>), ApiError> {
             });
             continue;
         }
-        let value = |col: Option<usize>| {
-            col.and_then(|col| record.get(col))
-                .unwrap_or_default()
-                .trim()
-        };
-        let entry_type = match value(type_col).to_ascii_lowercase().as_str() {
-            "" | "object" => crate::character::EntryType::Object,
-            "character" => crate::character::EntryType::Character,
-            _ => {
-                skipped.push(SkippedRow {
-                    line,
-                    reason: "type must be object or character".into(),
-                });
-                continue;
-            }
-        };
-        let animations = (|| -> anyhow::Result<Vec<crate::character::RequiredAnimation>> {
-            let raw = value(animations_col);
-            if raw.is_empty() {
-                return Ok(Vec::new());
-            }
-            anyhow::ensure!(
-                entry_type == crate::character::EntryType::Character,
-                "animations are only supported on character rows"
-            );
-            let mut animations: Vec<_> = serde_json::from_str(raw).map_err(|error| {
-                anyhow::anyhow!("animations must be a JSON list of names and prompts: {error}")
-            })?;
-            crate::character::validate_animations(&mut animations)?;
-            Ok(animations)
-        })();
-        match animations {
-            Ok(animations) => rows.push(Row {
-                title,
-                description,
-                entry_type,
-                animations,
-            }),
-            Err(error) => skipped.push(SkippedRow {
-                line,
-                reason: error.to_string(),
-            }),
-        }
+        rows.push(Row { title, description });
     }
     Ok((rows, skipped))
 }
@@ -281,8 +224,8 @@ pub async fn import(
         .await?;
         for (number, row, folder) in &entries {
             sqlx::query(
-                "INSERT INTO entries (concept_id, number, title, description, status, folder_name, created_at, updated_at, entry_type, animations, character_model_mode)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO entries (concept_id, number, title, description, status, folder_name, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(concept.id)
             .bind(number)
@@ -292,12 +235,6 @@ pub async fn import(
             .bind(folder)
             .bind(&now)
             .bind(&now)
-            .bind(row.entry_type)
-            .bind(sqlx::types::Json(&row.animations))
-            .bind(match row.entry_type {
-                crate::character::EntryType::Character => crate::character::CharacterModelMode::SingleImage,
-                crate::character::EntryType::Object => crate::character::CharacterModelMode::MultiImage,
-            })
             .execute(&mut *tx)
             .await?;
         }
@@ -544,21 +481,5 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].line, 3);
         assert!(parse_csv(b"name,text\na,b\n").is_err());
-    }
-
-    #[test]
-    fn imports_mixed_types_and_named_animation_prompts() {
-        let csv = b"title,description,type,animations\n\
-                    Ring,A gold ring,,\n\
-                    Scout,A traveller,character,\"[{\"\"name\"\":\"\" Walk \"\",\"\"prompt\"\":\"\" Walk forward \"\"}]\"\n\
-                    Broken,A traveller,character,walk\n\
-                    Unknown,Description,other,\n";
-        let (rows, skipped) = parse_csv(csv).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].entry_type, crate::character::EntryType::Object);
-        assert_eq!(rows[1].entry_type, crate::character::EntryType::Character);
-        assert_eq!(rows[1].animations[0].name, "Walk");
-        assert_eq!(rows[1].animations[0].prompt, "Walk forward");
-        assert_eq!(skipped.len(), 2);
     }
 }

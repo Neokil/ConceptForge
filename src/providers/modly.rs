@@ -184,17 +184,6 @@ impl Modly {
         Ok(())
     }
 
-    /// Why Kimodo fell back to its preview, read from the metadata beside the output.
-    pub async fn kimodo_failure(&self, output: &str) -> Option<String> {
-        let dir = output.rsplit_once('/')?.0;
-        let bytes = self.fetch(&format!("{dir}/metadata.json")).await.ok()?;
-        let metadata: Value = serde_json::from_slice(&bytes).ok()?;
-        metadata["retarget_error_message"]
-            .as_str()
-            .or_else(|| metadata["fallback_reason"].as_str())
-            .map(str::to_owned)
-    }
-
     pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
         let bytes = self.fetch(path).await?;
         if bytes.len() < 20

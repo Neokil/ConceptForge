@@ -1,4 +1,4 @@
-//! The Texture-Improver: upscale or refine the base-color texture of a character rig or object model.
+//! The Texture-Improver: upscale or refine the base-color texture of an object model.
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -24,30 +24,18 @@ struct TextureTarget {
     filename: String,
 }
 
-async fn target(state: &AppStateRef, kind: &str, id: i64) -> ApiResult<TextureTarget> {
-    let found: Option<(i64, i64, String)> = match kind {
-        "character" => {
-            sqlx::query_as(
-                "SELECT i.id, i.entry_id, a.filename FROM character_outputs a
-                 JOIN jobs j ON j.id=a.job_id JOIN iterations i ON i.id=j.iteration_id
-                 WHERE a.id=? AND a.kind='rig' AND a.filename IS NOT NULL",
-            )
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?
-        }
-        "object" => {
-            sqlx::query_as(
-                "SELECT i.id, i.entry_id, m.filename FROM model_revisions m
-                 JOIN images img ON img.id=m.image_id JOIN iterations i ON i.id=img.iteration_id
-                 WHERE m.id=? AND m.filename IS NOT NULL",
-            )
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?
-        }
-        _ => return Err(ApiError::bad_request("unknown model kind")),
-    };
+/// `texture_backups` also served character rigs once, so its rows keep a kind.
+const KIND: &str = "object";
+
+async fn target(state: &AppStateRef, id: i64) -> ApiResult<TextureTarget> {
+    let found: Option<(i64, i64, String)> = sqlx::query_as(
+        "SELECT i.id, i.entry_id, m.filename FROM model_revisions m
+         JOIN images img ON img.id=m.image_id JOIN iterations i ON i.id=img.iteration_id
+         WHERE m.id=? AND m.filename IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
     let (iteration_id, entry_id, filename) = found.ok_or_else(|| ApiError::not_found("model"))?;
     let entry = db::entry(&state.db, entry_id)
         .await?
@@ -66,7 +54,6 @@ async fn target(state: &AppStateRef, kind: &str, id: i64) -> ApiResult<TextureTa
 
 #[derive(serde::Serialize, sqlx::FromRow)]
 pub struct ListedModel {
-    kind: String,
     id: i64,
     entry_id: i64,
     collection: String,
@@ -78,30 +65,19 @@ pub struct ListedModel {
     preview: Option<String>,
 }
 
-/// Every character rig and object model that has a GLB the Texture-Improver can open.
+/// Every object model that has a GLB the Texture-Improver can open.
 async fn listed(db: &sqlx::SqlitePool) -> sqlx::Result<Vec<ListedModel>> {
     sqlx::query_as(
-        "SELECT 'character' AS kind, a.id AS id, e.id AS entry_id, c.name AS collection, e.title AS entry,
-                'Rig' || CASE WHEN a.approved THEN ' (approved)' ELSE '' END AS label,
-                a.filename AS filename,
-                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='character' AND t.model_id=a.id) AS has_backup,
-                (SELECT '/api/images/' || img.id FROM images img JOIN iterations it ON it.id=img.iteration_id
-                  WHERE it.entry_id=i.entry_id AND img.selected AND img.status='done'
-                  ORDER BY it.number DESC, img.variant LIMIT 1) AS preview
-         FROM character_outputs a JOIN jobs j ON j.id=a.job_id JOIN iterations i ON i.id=j.iteration_id
-         JOIN entries e ON e.id=i.entry_id JOIN concepts c ON c.id=e.concept_id
-         WHERE a.kind='rig' AND a.filename IS NOT NULL
-         UNION ALL
-         SELECT 'object', m.id, e.id, c.name, e.title,
-                'Image ' || img.variant || ' · model ' || m.number || CASE WHEN m.approved THEN ' (approved)' ELSE '' END,
-                m.filename,
-                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='object' AND t.model_id=m.id),
-                '/api/images/' || img.id
+        "SELECT m.id AS id, e.id AS entry_id, c.name AS collection, e.title AS entry,
+                'Image ' || img.variant || ' · model ' || m.number || CASE WHEN m.approved THEN ' (approved)' ELSE '' END AS label,
+                m.filename AS filename,
+                EXISTS(SELECT 1 FROM texture_backups t WHERE t.kind='object' AND t.model_id=m.id) AS has_backup,
+                '/api/images/' || img.id AS preview
          FROM model_revisions m JOIN images img ON img.id=m.image_id AND NOT img.models_discarded
          JOIN iterations i ON i.id=img.iteration_id JOIN entries e ON e.id=i.entry_id
          JOIN concepts c ON c.id=e.concept_id
          WHERE m.filename IS NOT NULL
-         ORDER BY 4, 5, 1, 2",
+         ORDER BY collection, entry, m.image_id, m.number",
     )
     .fetch_all(db)
     .await
@@ -158,10 +134,10 @@ fn png_dimensions(bytes: &[u8]) -> ApiResult<(u32, u32)> {
 
 pub async fn refine(
     State(state): State<AppStateRef>,
-    Path((kind, id)): Path<(String, i64)>,
+    Path(id): Path<i64>,
     multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
-    target(&state, &kind, id).await?;
+    target(&state, id).await?;
     let input = inputs(multipart).await?;
     let image = input
         .image
@@ -205,10 +181,10 @@ pub async fn refine(
 
 pub async fn upscale(
     State(state): State<AppStateRef>,
-    Path((kind, id)): Path<(String, i64)>,
+    Path(id): Path<i64>,
     multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
-    target(&state, &kind, id).await?;
+    target(&state, id).await?;
     let input = inputs(multipart).await?;
     let image = input
         .image
@@ -277,10 +253,10 @@ async fn free(comfy: &ComfyUi) {
 
 pub async fn apply(
     State(state): State<AppStateRef>,
-    Path((kind, id)): Path<(String, i64)>,
+    Path(id): Path<i64>,
     multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
-    let target = target(&state, &kind, id).await?;
+    let target = target(&state, id).await?;
     let input = inputs(multipart).await?;
     if input.revision.as_deref() != Some(&target.filename) {
         return Err(ApiError::conflict(
@@ -297,18 +273,18 @@ pub async fn apply(
     let before = tokio::fs::read(target.folder.join(&target.filename)).await?;
     let bytes = replace_base_color(&before, image_index, &image)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let filename = format!("{kind}-{id}-texture-{}.glb", uuid::Uuid::new_v4().simple());
+    let filename = format!("model-{id}-texture-{}.glb", uuid::Uuid::new_v4().simple());
     let path = target.folder.join(&filename);
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "INSERT OR IGNORE INTO texture_backups (kind, model_id, filename) VALUES (?, ?, ?)",
     )
-    .bind(&kind)
+    .bind(KIND)
     .bind(id)
     .bind(&target.filename)
     .execute(&mut *tx)
     .await?;
-    set_filename(&mut tx, &kind, id, &filename, &target.filename).await?;
+    set_filename(&mut tx, id, &filename, &target.filename).await?;
     output::write_atomic(&path, &bytes)?;
     if let Err(error) = tx.commit().await {
         let _ = output::remove_file(&path);
@@ -323,16 +299,11 @@ pub async fn apply(
 
 async fn set_filename(
     tx: &mut sqlx::SqliteConnection,
-    kind: &str,
     id: i64,
     filename: &str,
     expected: &str,
 ) -> ApiResult<()> {
-    let sql = if kind == "character" {
-        "UPDATE character_outputs SET filename=? WHERE id=? AND filename=?"
-    } else {
-        "UPDATE model_revisions SET filename=? WHERE id=? AND filename=?"
-    };
+    let sql = "UPDATE model_revisions SET filename=? WHERE id=? AND filename=?";
     let changed = sqlx::query(sql)
         .bind(filename)
         .bind(id)
@@ -351,13 +322,13 @@ async fn set_filename(
 /// Restores the model file the texture was first changed from.
 pub async fn revert(
     State(state): State<AppStateRef>,
-    Path((kind, id)): Path<(String, i64)>,
+    Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    let target = target(&state, &kind, id).await?;
+    let target = target(&state, id).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let original: String =
         sqlx::query_scalar("SELECT filename FROM texture_backups WHERE kind=? AND model_id=?")
-            .bind(&kind)
+            .bind(KIND)
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
@@ -365,9 +336,9 @@ pub async fn revert(
     if !target.folder.join(&original).is_file() {
         return Err(ApiError::not_found("original model file"));
     }
-    set_filename(&mut tx, &kind, id, &original, &target.filename).await?;
+    set_filename(&mut tx, id, &original, &target.filename).await?;
     sqlx::query("DELETE FROM texture_backups WHERE kind=? AND model_id=?")
-        .bind(&kind)
+        .bind(KIND)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -462,7 +433,7 @@ fn replace_base_color(glb: &[u8], image: usize, png: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    async fn lists_character_rigs_and_object_models() {
+    async fn lists_object_models() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")

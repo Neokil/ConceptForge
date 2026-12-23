@@ -10,7 +10,6 @@ use ts_rs::TS;
 
 use super::concepts::GenerateResult;
 use super::{ApiError, ApiResult, AppStateRef};
-use crate::character::{self, CharacterModelMode, EntryType, RequiredAnimation};
 use crate::db::{
     self, Concept, Entry, EntryStatus, Image, ImageStatus, IterationStatus, Job, JobStatus,
     JobStep, ModelRevision,
@@ -56,7 +55,6 @@ pub struct EntryDetails {
     /// Job of the latest iteration.
     pub job: Option<Job>,
     pub automatic_model_quality: ModelQuality,
-    pub character_outputs: Vec<crate::character::CharacterOutput>,
 }
 
 async fn load_entry(state: &AppStateRef, id: i64) -> ApiResult<Entry> {
@@ -79,9 +77,7 @@ pub async fn details(
     let automatic_model_quality = ModelQuality::Auto.resolve(&entry.title, &entry.description);
     let mut iterations = Vec::new();
     let mut job = None;
-    let mut latest_id = None;
     for iteration in db::iterations_of(&state.db, id).await? {
-        latest_id = Some(iteration.id);
         job = db::job_of(&state.db, iteration.id).await?;
         iterations.push(IterationDetails {
             id: iteration.id,
@@ -101,12 +97,6 @@ pub async fn details(
             models: db::models_of(&state.db, iteration.id).await?,
         });
     }
-    let character_outputs = match latest_id {
-        Some(id) if entry.entry_type == EntryType::Character => {
-            character::outputs(&state.db, id).await?
-        }
-        _ => Vec::new(),
-    };
     Ok(Json(EntryDetails {
         entry,
         concept,
@@ -116,7 +106,6 @@ pub async fn details(
         automatic_model_quality,
         iterations,
         job,
-        character_outputs,
     }))
 }
 
@@ -138,29 +127,6 @@ pub async fn set_model_quality(
     Ok(Json(()))
 }
 
-pub async fn set_character_model_mode(
-    State(state): State<AppStateRef>,
-    Path(id): Path<i64>,
-    Json(mode): Json<CharacterModelMode>,
-) -> ApiResult<Json<()>> {
-    // This is a preference for future runs. Changing it does not touch the
-    // approved front reference, entry status, or any running jobs.
-    let updated = sqlx::query(
-        "UPDATE entries SET character_model_mode = ?, updated_at = ?
-         WHERE id = ? AND entry_type = 'character'",
-    )
-    .bind(mode)
-    .bind(db::now())
-    .bind(id)
-    .execute(&state.db)
-    .await?;
-    if updated.rows_affected() == 0 {
-        return Err(ApiError::not_found("character entry"));
-    }
-    state.emit(id).await;
-    Ok(Json(()))
-}
-
 #[derive(Deserialize, TS)]
 #[ts(export, optional_fields)]
 pub struct EntryUpdate {
@@ -173,7 +139,6 @@ pub struct EntryUpdate {
         optional
     )]
     pub overrides: Option<Value>,
-    pub animations: Option<Vec<RequiredAnimation>>,
 }
 
 pub async fn update(
@@ -199,16 +164,6 @@ pub async fn update(
     let description =
         non_empty(update.description, "description")?.unwrap_or(entry.description.clone());
     let settings = settings::load(&state.db).await?;
-    let animations = if let Some(mut animations) = update.animations {
-        if entry.entry_type != EntryType::Character {
-            return Err(ApiError::bad_request("only characters can have animations"));
-        }
-        character::validate_animations(&mut animations)
-            .map_err(|error| ApiError::bad_request(error.to_string()))?;
-        Some(sqlx::types::Json(animations))
-    } else {
-        None
-    };
     let overrides = match update.overrides {
         Some(overrides) => serde_json::to_string(&settings::normalize_overrides(
             &settings.defaults,
@@ -247,32 +202,17 @@ pub async fn update(
     };
     let entry: Entry = sqlx::query_as(
         "UPDATE entries SET title = ?, description = ?, folder_name = ?, overrides = ?,
-                            animations = COALESCE(?, animations), updated_at = ?
+                            updated_at = ?
          WHERE id = ? RETURNING *",
     )
     .bind(title)
     .bind(description)
     .bind(folder_name)
     .bind(overrides)
-    .bind(animations)
     .bind(db::now())
     .bind(id)
     .fetch_one(&state.db)
     .await?;
-    if entry.entry_type == EntryType::Character
-        && entry.status == EntryStatus::Accepted
-        && let Some(iteration) = db::latest_iteration(&state.db, id).await?
-        && character::review_status(&entry, &character::outputs(&state.db, iteration.id).await?)
-            != EntryStatus::Accepted
-    {
-        let entry = sqlx::query_as(
-            "UPDATE entries SET status='images_accepted' WHERE id=? AND status='accepted' RETURNING *",
-        ).bind(id).fetch_optional(&state.db).await?;
-        if let Some(entry) = entry {
-            state.emit(id).await;
-            return Ok(Json(entry));
-        }
-    }
     Ok(Json(entry))
 }
 
@@ -333,7 +273,7 @@ pub async fn accept(
     Path(id): Path<i64>,
     review: Option<Json<AcceptReview>>,
 ) -> ApiResult<Json<()>> {
-    let entry = load_entry(&state, id).await?;
+    load_entry(&state, id).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let now = db::now();
     let updated = sqlx::query("UPDATE entries SET status = 'generating', updated_at = ? WHERE id = ? AND status = 'review'")
@@ -364,19 +304,6 @@ pub async fn accept(
             ));
         }
         save_review(&mut tx, iteration.id, review.review).await?;
-    }
-    if entry.entry_type == EntryType::Character {
-        let selected: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM images WHERE iteration_id = ? AND selected AND status = 'done'",
-        )
-        .bind(iteration.id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if selected != 1 {
-            return Err(ApiError::bad_request(
-                "select one front reference for the character",
-            ));
-        }
     }
     sqlx::query(
         "INSERT INTO jobs (iteration_id, status, step, created_at, updated_at)
@@ -582,50 +509,6 @@ pub async fn retry_failed_jobs(
         match generation::retry(&state, entry_id, job_id, JobStatus::Failed).await {
             Ok(()) => result.started += 1,
             Err(error) => result.errors.push(format!("{title}: {error:#}")),
-        }
-    }
-    for (entry_id, iteration_id, rig_id, name, prompt) in
-        character::failed_clips(&state.db, None).await?
-    {
-        let queued = async {
-            let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-            let entry: Option<Entry> = sqlx::query_as("SELECT * FROM entries WHERE id = ?")
-                .bind(entry_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            let Some(entry) = entry.filter(|entry| {
-                entry
-                    .animations
-                    .iter()
-                    .any(|clip| clip.name == name && clip.prompt == prompt)
-            }) else {
-                return Ok::<_, sqlx::Error>(None);
-            };
-            character::enqueue(
-                &mut tx,
-                entry_id,
-                iteration_id,
-                character::NewOutput {
-                    kind: character::CharacterOutputKind::Animation,
-                    name: &name,
-                    prompt: Some(&prompt),
-                    mode: None,
-                    rig_id: Some(rig_id),
-                },
-            )
-            .await?;
-            tx.commit().await?;
-            Ok(Some(entry.title))
-        }
-        .await;
-        match queued {
-            Ok(Some(_)) => {
-                result.started += 1;
-                state.emit(entry_id).await;
-                state.wake.notify_one();
-            }
-            Ok(None) => {}
-            Err(error) => result.errors.push(format!("{name}: {error}")),
         }
     }
     Ok(Json(result))

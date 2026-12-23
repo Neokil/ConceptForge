@@ -36,14 +36,6 @@ const OBJECT_VIEW: &str = "\
 Use a single eye-level front three-quarter view to show depth. For a figure, use a \
 neutral standing pose with limbs separated enough to read.";
 
-const CHARACTER_FRONT: &str = "\
-Show one full-body character from straight ahead, at eye level, centered head to toe \
-in a neutral A-pose. Both arms are lowered diagonally outward about 45 degrees from \
-the torso, with straight elbows and relaxed, visible hands. Feet are slightly apart, \
-flat and facing forward. Keep the camera level and use mild perspective. This front \
-image is the canonical reference for later side and rear views. The A-pose and straight \
-front view take precedence over other poses or camera angles in the input.";
-
 const EXCLUDE_GROUND: &str = "\
 For placement-ready assets, isolate the asset itself against a flat background with no \
 ground, flooring, terrain, horizon, staging pedestal, diorama base, or contact or cast \
@@ -155,13 +147,8 @@ impl LlmProvider for Ollama {
     }
 
     async fn generate_prompt(&self, model: &str, ctx: &PromptContext) -> Result<PromptOutput> {
-        let view = if ctx.character_front {
-            CHARACTER_FRONT
-        } else {
-            OBJECT_VIEW
-        };
-        let mut system_prompt = format!("{SYSTEM_PROMPT}\n\n{view}");
-        if ctx.exclude_ground || ctx.character_front {
+        let mut system_prompt = format!("{SYSTEM_PROMPT}\n\n{OBJECT_VIEW}");
+        if ctx.exclude_ground {
             system_prompt.push_str("\n\n");
             system_prompt.push_str(EXCLUDE_GROUND);
         }
@@ -201,13 +188,7 @@ impl LlmProvider for Ollama {
         if !ctx.negative_prompt_supported {
             output.negative_prompt = None;
         }
-        if ctx.character_front {
-            output.positive_prompt.push_str(
-                "\nOne straight-on full-body front view, head to toe in a neutral A-pose, \
-                 centered with a margin around the entire silhouette.",
-            );
-        }
-        if ctx.exclude_ground || ctx.character_front {
+        if ctx.exclude_ground {
             output.positive_prompt.push_str(
                 "\nThe entire freestanding asset is isolated on a flat, uniform backdrop. \
                  Empty background extends below its silhouette, without a floor, terrain, \
